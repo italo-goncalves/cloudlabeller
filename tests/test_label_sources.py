@@ -256,3 +256,18 @@ def test_training_never_sees_labels_from_predictions():
     assert w[0, 0] == pytest.approx(0.75) and w[1, 0] == 1.0   # unknown weighs 1
     survey.render_auto_layers.return_value = None
     assert training_layers(survey, "a.jpg", by_uncertainty=True) is None
+
+
+def test_replacing_clears_all_but_the_paint():
+    store = LabelStore()
+    store.init_cloud(4)
+    store.paint_cloud(np.array([0]), 2)                              # painted: kept
+    store.merge_cloud_labels(np.array([-1, 1, 1, 1], np.int32),
+                             source=np.full(4, src.PREDICTED, np.uint8))
+    n = store.merge_cloud_labels(np.array([0, 0, -1, -1], np.int32), source=src.HAND,
+                                 uncertainty=np.full(4, 0.3, np.float16), replace=True)
+    assert store.cloud_labels.tolist() == [2, 0, -1, -1]
+    assert store.provenance()[0].tolist() == [src.PAINTED, src.HAND, src.NONE, src.NONE]
+    assert n == 3
+    store.undo()
+    assert store.cloud_labels.tolist() == [2, 1, 1, 1]

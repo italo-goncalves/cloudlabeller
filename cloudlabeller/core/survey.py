@@ -402,15 +402,23 @@ class Survey:
 
     def cloud_layers(self, name: str):
         """``name``'s labels projected from the labelled cloud, with each
-        pixel's source and Uncertainty (``cloud_layers_to_image``), or None."""
+        pixel's source and Uncertainty (``cloud_layers_to_image``), or None.
+        Points whose labels came from predictions are left out: only
+        transferred labels go back to the photos."""
         found = self._auto_cloud()
         record = self.dataset.image_by_name(name)
         if found is None or record is None or record.camera is None:
             return None
         from cloudlabeller.transfer.project_to_image import cloud_layers_to_image
 
+        from cloudlabeller.core import sources as src
+
         cloud, labels, dense = found
         source, unc = self.labels.provenance(dense)
+        # Only transferred labels come back, never predictions (ADR-0006).
+        predicted = source == src.PREDICTED
+        if predicted.any():
+            labels = np.where(predicted, -1, labels).astype(np.int32)
         return cloud_layers_to_image(cloud, labels, source, unc, record.camera,
                                      name=name, visibility=self.visibility_index())
 

@@ -692,7 +692,9 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
     predictions vote only with ``include_predictions`` (default false), so
     the network's output doesn't come back as cloud-made labels it then
     trains on (ADR-0006). The result is merged: points no photo reached keep
-    their labels.
+    their labels. With ``replace`` only the user's own masks vote, and the
+    cloud's labels are cleared first (but for points painted on the cloud):
+    the start of a new round after the user painted more photos.
     """
     from cloudlabeller.transfer.project_to_cloud import VotePass, vote
 
@@ -700,8 +702,10 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
     ds, labels = survey.dataset, survey.labels
     if ds.cloud is None:
         raise Problem("transfer.no_cloud", "Run SfM first.")
-    include_auto = optional(params, "include_auto", bool, True)
-    include_predictions = optional(params, "include_predictions", bool, False)
+    replace = optional(params, "replace", bool, False)
+    # Replacing: the user's own labels only, onto a cleared cloud.
+    include_auto = optional(params, "include_auto", bool, True) and not replace
+    include_predictions = optional(params, "include_predictions", bool, False) and not replace
     masks = dict(labels.image_masks)
     n_classes = len(engine.project.schema.classes)
     user_names = [n for n, m in masks.items() if (m != UNLABELLED_ID).any()]
@@ -759,7 +763,8 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
                 v = out[kind]
                 result[kind] = labels.merge_cloud_labels(v.labels, dense=kind == "dense",
                                                          source=v.source,
-                                                         uncertainty=v.uncertainty)
+                                                         uncertainty=v.uncertainty,
+                                                         replace=replace)
         engine.dirty = True
         engine.changed("labels", survey=survey.id)
         sync_mesh_labels(engine, survey)
@@ -772,8 +777,10 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
 def transfer_cloud_to_images(engine: Engine, params: dict) -> Deferred:
     """Mark every solved photo the user hasn't drawn on as auto-labelled
     wherever the labelled cloud reaches it, with the mean Uncertainty of
-    its projected labels. No masks are stored: overlays are rendered from
-    the cloud on request (``image.mask``)."""
+    its projected labels. Only transferred labels go back (hand-drawn and
+    from the cloud), never predictions: in the overlay they replace a
+    photo's prediction, label and source, wherever they reach. No masks are
+    stored: overlays are rendered from the cloud on request (``image.mask``)."""
 
     survey = _survey(engine, params)
     if survey.dataset.cloud is None:
@@ -790,6 +797,9 @@ def transfer_cloud_to_images(engine: Engine, params: dict) -> Deferred:
 
     point_source, point_unc = survey.labels.provenance(dense=kind == "dense")
     point_source, point_unc = point_source.copy(), point_unc.copy()
+    # Only transferred labels go back to the photos, never predictions that
+    # voted on the cloud (ADR-0006): those points project as unlabelled.
+    cloud_labels_[point_source == src.PREDICTED] = UNLABELLED_ID
 
     def work(progress):
         counts, doubt = {}, {}

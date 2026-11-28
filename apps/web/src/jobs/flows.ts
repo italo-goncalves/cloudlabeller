@@ -162,7 +162,8 @@ export async function pipeline(app: App, options: PipelineOptions) {
   }
 }
 
-/** Images → Cloud, asking whether labels from the cloud and the model count too. */
+/** Images → Cloud, asking whether only the user's labels count (replacing
+ * the cloud's) or all of them, merged. */
 export async function imagesToCloud(app: App) {
   const images = app.state.project?.images ?? [];
   const user = images.filter((i) => i.status === "user").length;
@@ -175,27 +176,28 @@ export async function imagesToCloud(app: App) {
     );
     return;
   }
-  let includeAuto = false;
-  let includePredictions = false;
-  if (auto + ml > 0) {
-    const options = ["Mine only"];
-    if (auto > 0) options.push("Include from the cloud");
-    if (ml > 0) options.push("Include predictions too");
-    const answer = await app.choose(
-      "Images → Cloud",
-      `${user} photos are labelled by you, ${auto} from the cloud and ${ml} by the model. ` +
-        "Your labels always outrank the others. Predictions are left out unless you ask: " +
-        "labels the cloud gets from them would come back to the model as training data.",
-      options,
-    );
-    if (!answer) return;
-    includeAuto = answer !== "Mine only";
-    includePredictions = answer === "Include predictions too";
-  }
+  const MINE = "Only mine, replacing the cloud's labels";
+  const ALL = "All labels, merged";
+  const PRED = "All labels, predictions too";
+  const options = [MINE, ALL];
+  if (ml > 0) options.push(PRED);
+  const answer = await app.choose(
+    "Images → Cloud",
+    `${user} photos are labelled by you, ${auto} from the cloud and ${ml} by the model.\n\n` +
+      "Only mine: the cloud's labels are cleared (all but what you painted on the cloud) and " +
+      "only the photos you painted vote. Use it after painting more photos following a round " +
+      "of training.\n\nAll labels: merged into the cloud's; your labels always outrank the " +
+      "others, and predictions vote only if you ask, as the least reliable source.",
+    options,
+  );
+  if (!answer) return;
+  const how: api.ImagesToCloud = {
+    replace: answer === MINE,
+    includeAuto: answer !== MINE,
+    includePredictions: answer === PRED,
+  };
   try {
-    const r = await app.long("Images → Cloud", (t) =>
-      api.imagesToCloud(includeAuto, includePredictions, t),
-    );
+    const r = await app.long("Images → Cloud", (t) => api.imagesToCloud(how, t));
     app.dispatch({
       type: "log",
       text: `Images → Cloud: ${r.images} photos voted; ${r.sparse} sparse${r.dense !== undefined ? ` and ${r.dense} dense` : ""} points updated`,

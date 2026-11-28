@@ -611,6 +611,47 @@ def test_predictions_only_fill_the_gaps_better_labels_leave(pipe, tmp_path):
     pipe.drained("request.progress")
 
 
+def test_a_new_round_uses_only_the_users_labels_and_never_predictions(pipe, tmp_path):
+    """After a round of training: Images → Cloud with only the user's labels
+    clears the cloud's (predictions included), and Cloud → Images sends back
+    transferred labels only, replacing a photo's prediction where they reach."""
+    root = make_project(tmp_path / "p.clproj")
+    proj = Project.open(root)
+    survey = proj.survey("s1")
+    np.savez(survey.predictions_dir / "b.png.npz", labels=np.ones((H, W), np.int16))
+    survey.labels.mark_ml_labeled("b.png")
+    survey.save_manifest()
+    pipe.call("project.open", {"root": str(root)})
+    mask = np.full((H, W), -1, np.int32)
+    mask[:, : W // 3] = 0                            # a few strokes, class 0
+    pipe.call("image.save_mask", {"survey": "s1", "name": "a.png", "mask": put_array(root, "a", mask)})
+
+    # predictions vote first, as the worst source: the cloud gets class 1 everywhere b sees
+    pipe.call("transfer.images_to_cloud", {"survey": "s1", "include_predictions": True})
+    src_codes = get_array(root, pipe.call("cloud.sources", {"survey": "s1"})["source"])
+    assert (src_codes == 4).any()
+
+    # cloud -> images: the predicted points don't come back
+    pipe.call("transfer.cloud_to_images", {"survey": "s1"})
+    shown = pipe.call("image.mask", {"survey": "s1", "name": "b.png"})
+    sources = get_array(root, shown["sources"])
+    shown_mask = get_array(root, shown["mask"])
+    assert set(np.unique(sources)) <= {3, 4} and (sources == 3).any() and (sources == 4).any()
+    assert (shown_mask[sources == 3] == 0).all()     # transferred: the user's class
+    assert (shown_mask[sources == 4] == 1).all()     # the rest: the photo's own prediction
+
+    # a new round: only the user's labels, the cloud's cleared
+    out = pipe.call("transfer.images_to_cloud", {"survey": "s1", "replace": True,
+                                                 "include_predictions": True})
+    assert out["images"] == 1
+    after = pipe.call("cloud.sources", {"survey": "s1"})
+    codes = get_array(root, after["source"])
+    labels = get_array(root, pipe.call("cloud.labels", {"survey": "s1"})["labels"])
+    assert set(np.unique(codes)) <= {0, 2} and (codes == 2).any()
+    assert set(np.unique(labels[labels != -1])) == {0}
+    pipe.drained("request.progress")
+
+
 def test_remove_copied_labels_counts_then_removes_them(pipe, tmp_path):
     """Masks saved before ADR-0006 copied the overlay in as hand-drawn."""
     root = make_project(tmp_path / "p.clproj")

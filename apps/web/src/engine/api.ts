@@ -593,10 +593,24 @@ export const cameras = () =>
 
 // -- transfers ----------------------------------------------------------------
 
-export const imagesToCloud = (includeAuto: boolean, includePredictions: boolean, ticket: string) =>
+/** How Images → Cloud runs: only the user's labels, replacing the cloud's
+ * (all but points painted on it); or merged, with the cloud's photos and,
+ * when asked, the model's. */
+export interface ImagesToCloud {
+  replace: boolean;
+  includeAuto: boolean;
+  includePredictions: boolean;
+}
+
+export const imagesToCloud = (how: ImagesToCloud, ticket: string) =>
   engineCall<{ images: number; sparse: number; dense?: number }>(
     "transfer.images_to_cloud",
-    { ...sv(), include_auto: includeAuto, include_predictions: includePredictions },
+    {
+      ...sv(),
+      replace: how.replace,
+      include_auto: how.includeAuto,
+      include_predictions: how.includePredictions,
+    },
     ticket,
   );
 export const cloudToImages = (ticket: string) =>

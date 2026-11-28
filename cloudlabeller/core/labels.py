@@ -321,15 +321,18 @@ class LabelStore:
 
     def merge_cloud_labels(self, labels: np.ndarray, dense: bool = False,
                            source: np.ndarray | int | None = None,
-                           uncertainty: np.ndarray | None = None) -> int:
+                           uncertainty: np.ndarray | None = None,
+                           replace: bool = False) -> int:
         """Merge transferred labels into the existing array (one undoable command).
 
         Only the points the transfer actually labelled are updated; every other
         point keeps its current label (lasso work, earlier transfers…). A point
         is updated only when the new label's ``source`` (an array or one code;
         default hand-drawn) is as good as the one it has or better, and never
-        when it was painted on the cloud (ADR-0006). Returns the number of
-        points updated.
+        when it was painted on the cloud (ADR-0006). With ``replace``, the
+        cloud's labels are cleared first: every point not painted on the
+        cloud takes the new label, or none. Returns the number of points
+        updated.
         """
         labels = np.asarray(labels, dtype=np.int32)
         n = len(labels)
@@ -346,8 +349,15 @@ class LabelStore:
             np.asarray(src.HAND if source is None else source, np.uint8), (n,))
         new_unc = (np.full(n, np.nan, np.float16) if uncertainty is None
                    else np.asarray(uncertainty, np.float16))
-        ok = ((labels != UNLABELLED_ID) & (have_source != src.PAINTED)
-              & (src.rank(new_source) <= src.rank(have_source)))
+        if replace:
+            # Every point not painted on the cloud takes the new label, or none.
+            new_source = np.where(labels != UNLABELLED_ID, new_source, np.uint8(src.NONE))
+            new_unc = np.where(labels != UNLABELLED_ID, new_unc, np.float16(np.nan))
+            ok = (have_source != src.PAINTED) & (
+                (target != labels) | (have_source != new_source))
+        else:
+            ok = ((labels != UNLABELLED_ID) & (have_source != src.PAINTED)
+                  & (src.rank(new_source) <= src.rank(have_source)))
         idx = np.flatnonzero(ok)
         if idx.size:
             self._run(_PaintCommand(target, idx, labels[idx], Modality.CLOUD, None,

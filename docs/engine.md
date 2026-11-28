@@ -400,7 +400,7 @@ match the point spacing. `machine_ram_gb` is this machine's RAM, or null.
 Problem: `job.mesh.no_dense`.
 
 ### `transfer.images_to_cloud`
-`{survey, include_auto?: true, include_predictions?: false}` → `{images, sparse, dense?}`.
+`{survey, include_auto?: true, include_predictions?: false, replace?: false}` → `{images, sparse, dense?}`.
 A long request. Votes the photos' labels onto the sparse cloud and the dense
 one, with user-drawn masks outranking automatic ones. `include_auto` adds
 the cloud-projected photos that cover the surface; `include_predictions`
@@ -411,6 +411,9 @@ point any better source reaches is decided by it alone. Projected labels
 don't vote on the cloud they came from. Each point keeps the source that
 decided it and an Uncertainty from those votes, counted by independent
 views (`cloud.sources`); a point painted on the cloud is never changed.
+With `replace`, only the user's own masks vote and the cloud's labels are
+cleared first, all but the points painted on the cloud: what to run after
+painting more photos following a round of training.
 The votes are merged into the existing labels, so points no photo reached
 keep theirs. Returns the number of points updated. Problems:
 `transfer.no_cloud`, `transfer.no_labelled_images`.
@@ -419,6 +422,10 @@ keep theirs. Returns the number of points updated. Problems:
 `{survey}` → `{cloud, auto_labelled}`. A long request. Marks `auto` every solved photo
 the user hasn't drawn on that the labelled cloud reaches, and records the
 mean Uncertainty of its projected labels (the photo rows' `uncertainty`).
+Only transferred labels go back (hand-drawn and from the cloud): points
+whose labels came from predictions project as unlabelled, there and in
+every overlay. Where the projection reaches, its label and source replace
+the photo's prediction.
 Their overlays come from `image.mask`. Problems: `transfer.no_cloud`,
 `transfer.cloud_unlabelled`.
 
