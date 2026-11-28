@@ -74,6 +74,10 @@ def next_id(prefix: str, taken, sep: str = "") -> str:
     return f"{prefix}{sep}{max(numbers, default=0) + 1}"
 
 
+#: Bumped when the normal maps Predict caches would come out differently.
+NORMALS_CACHE_VERSION = 1
+
+
 @dataclass
 class Survey:
     id: str
@@ -495,6 +499,56 @@ class Survey:
         else:
             raise ValueError(f"frame must be 'camera' or 'world', not {frame!r}")
         return normal_map(normals, pix, record.camera.width, record.camera.height, rotation)
+
+    def small_normal_map(self, name: str, shrink: int):
+        """``name``'s camera-frame normal map at the network's size
+        (``tiles.shrink_photo`` of :meth:`normal_map`), or None. Kept in
+        ``cache/normals`` keyed by the dense cloud, the camera and the shrink
+        factor: it doesn't depend on the model, so a Predict after the first
+        reads it instead of making it again (most of a photo's time)."""
+        import threading
+
+        from cloudlabeller.ml.tiles import shrink_photo
+        from cloudlabeller.transfer.visibility import (
+            array_fingerprint,
+            camera_fingerprint,
+            cloud_fingerprint,
+        )
+
+        ds = self.dataset
+        record = ds.image_by_name(name)
+        cloud = ds.dense_cloud
+        if record is None or record.camera is None or cloud is None or cloud.normals is None:
+            return None
+        with self.__dict__.setdefault("_fp_lock", threading.Lock()):
+            kept = self.__dict__.get("_cloud_fp")
+            if kept is None or kept[0] is not cloud:
+                kept = (cloud, cloud_fingerprint(cloud))
+                self.__dict__["_cloud_fp"] = kept
+        key = array_fingerprint(text=f"normals v{NORMALS_CACHE_VERSION}|{kept[1]}|"
+                                     f"{camera_fingerprint(record.camera)}|{int(shrink)}")
+        folder = self.cache_dir / "normals"
+        path = folder / f"{name}.{key[:12]}.npy"
+        if path.exists():
+            try:
+                return np.load(path)
+            except Exception:
+                pass                                     # unreadable: make it again
+        full = self.normal_map(name, "camera")
+        if full is None:
+            return None
+        small = np.ascontiguousarray(shrink_photo(full, int(shrink)))
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for stale in folder.glob(f"{name}.*.npy"):   # another cloud's, or shrink's
+                stale.unlink(missing_ok=True)
+            tmp = path.with_name(path.name + ".part")
+            with open(tmp, "wb") as f:
+                np.save(f, small)
+            tmp.replace(path)
+        except OSError:
+            pass                                         # the cache is best-effort only
+        return small
 
     def has_normals(self) -> bool:
         """Whether the active Reconstruction's dense cloud has normals (read

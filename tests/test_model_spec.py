@@ -31,7 +31,15 @@ import pytest
 
 from cloudlabeller.ml.dataset_builder import Sample, TrainingSet, build_tile_set, photo_of
 from cloudlabeller.ml.model_spec import ModelSpec, is_tiled
-from cloudlabeller.ml.tiles import cut, feather, grid_for, pad, predict_photo
+from cloudlabeller.ml.tiles import (
+    cut,
+    feather,
+    grid_for,
+    pad,
+    predict_photo,
+    shrink_image,
+    shrink_photo,
+)
 
 
 class TestSpec:
@@ -119,6 +127,45 @@ class TestTiles:
         switch = int(np.argmax(labels[0] == 1))
         assert 20 <= switch <= 32                     # within the overlap [20, 32)
         assert unsure[0, switch].astype(float) > 0.5
+
+
+class TestTileAlignment:
+    def test_the_overlap_is_a_whole_number_of_network_pixels(self):
+        g = grid_for(3648, 5472, 2048, 0.35, shrink=8)             # FIDA's defaults
+        assert g.buffer == 712 and g.buffer % 8 == 0 and g.step % 8 == 0
+        assert grid_for(3648, 5472, 2048, 0.35).buffer == 716     # no shrink: as before
+
+    def test_predictions_land_where_their_tiles_are(self):
+        """Regression: with the overlap not a multiple of the shrink factor,
+        Tiles sat every 5.25 network px but were blended every 5, so a sharp
+        edge moved by a pixel or more in later Tiles."""
+        shrink, tile = 8, 64
+        x = np.arange(400)
+        stripes = ((x // 16) % 2).astype(np.uint8) * 255           # edges on 8 px blocks
+        image = np.repeat(np.tile(stripes, (120, 1))[..., None], 3, axis=2)
+
+        def model(batch):                                          # class = bright or not
+            v = (batch[..., 0] > 0.5).astype(np.float32)
+            return np.stack([1 - v, v], axis=-1)
+        labels, _ = predict_photo(model, image, tile, 0.35, shrink, 2)
+        want = (image[::shrink, ::shrink, 0] > 127).astype(np.int32)
+        assert labels.shape == want.shape
+        assert np.array_equal(labels, want)
+
+    def test_shrinking_a_photo_once_equals_shrinking_each_tile(self):
+        rng = np.random.default_rng(4)
+        image = rng.integers(0, 256, (203, 317, 6), dtype=np.uint8)   # not multiples of 8
+        tile, overlap, shrink = 64, 0.35, 8
+        g = grid_for(*image.shape[:2], tile, overlap, shrink)
+        padded = pad(image, g, 0)
+        small = shrink_photo(image, shrink)
+        n, ns = tile // shrink, g.step // shrink
+        for i, j, y, x in g.origins():
+            per_tile = shrink_image(padded[y:y + tile, x:x + tile], shrink)
+            once = np.zeros_like(per_tile)
+            part = small[i * ns:i * ns + n, j * ns:j * ns + n]
+            once[:part.shape[0], :part.shape[1]] = part              # beyond: padding, 0
+            assert np.array_equal(per_tile, once), (i, j)
 
 
 class TestTileSet:

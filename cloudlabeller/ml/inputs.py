@@ -55,6 +55,29 @@ def load_input(survey, name: str, path, normals: bool) -> np.ndarray | None:
     return np.concatenate([rgb, nmap], axis=2)
 
 
+def load_small_input(survey, name: str, path, normals: bool, shrink: int):
+    """:func:`load_input` at the network's size (``tiles.shrink_photo``),
+    for Predict: ``(image, (height, width))`` with the photo's own size, or
+    None when the normals are asked for and the photo has none. The normal
+    map comes from ``Survey.small_normal_map``'s cache; the result equals
+    shrinking :func:`load_input`'s, which is what the Tiles see."""
+    from cloudlabeller.ml.tiles import shrink_photo
+
+    rgb = load_rgb(path)
+    size = rgb.shape[:2]
+    small = shrink_photo(rgb, shrink)
+    if not normals:
+        return small, size
+    nmap = survey.small_normal_map(name, shrink)
+    if nmap is None:
+        return None
+    if nmap.shape[:2] != small.shape[:2]:
+        log.warning("%s: the photo is %s but its camera %s; no normals", name,
+                    small.shape[:2], nmap.shape[:2])
+        return None
+    return np.concatenate([small, nmap], axis=2), size
+
+
 def can_have_normals(survey, name: str) -> bool:
     """Whether ``name`` can get a normal map: it has a camera and the Survey
     a dense cloud with normals."""

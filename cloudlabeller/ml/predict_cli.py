@@ -68,7 +68,7 @@ def main(argv: list[str]) -> int:
 
     from cloudlabeller.core.project import Project
     from cloudlabeller.ml import inference, model_store
-    from cloudlabeller.ml.inputs import load_input
+    from cloudlabeller.ml.inputs import load_small_input
 
     progress(0.0, "Opening project…")
     proj = Project.open(args.project_root)
@@ -127,7 +127,8 @@ def main(argv: list[str]) -> int:
         start, share = done, len(names) / total
         written = inference.predict_all(
             model, names,
-            lambda n, rec=records, sv=survey: load_input(sv, n, rec[n], spec.normals),
+            lambda n, rec=records, sv=survey: load_small_input(sv, n, rec[n], spec.normals,
+                                                               int(spec.shrink)),
             survey.predictions_dir, spec, n_classes, manifest["name"],
             progress=lambda f, m="", s0=start, sh=share:
                 progress(0.05 + 0.95 * (s0 / total + sh * f), m))

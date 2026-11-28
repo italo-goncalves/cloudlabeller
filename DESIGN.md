@@ -243,6 +243,11 @@ carrier.
    validation loss and stops early after a patience of epochs without a
    better one. Predictions go to each Survey's `predictions/` as `.npz`
    (classes and Uncertainty at the photo's size over the shrink factor).
+   The Tiles' overlap is a whole number of network pixels, so a photo is
+   shrunk once and cut at the network's size; Predict prepares the next
+   photos on two threads while the GPU works, and keeps each photo's normal
+   map at the network's size in `cache/normals` (it depends on the dense
+   cloud and the camera, not the model).
 7. Every photo is predicted, but a prediction only **fills the gaps** the
    user's and the cloud's labels leave. Predictions can vote on the cloud
    when asked (§6), as the worst source; nothing trains on them, directly or

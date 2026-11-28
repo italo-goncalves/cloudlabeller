@@ -62,12 +62,19 @@ def _predictor(model):
     return fn
 
 
-def predict(model, image: np.ndarray, spec, n_classes: int) -> tuple[np.ndarray, np.ndarray]:
-    """One photo's (classes, Uncertainty) at its size / ``spec.shrink``."""
-    from cloudlabeller.ml.tiles import predict_photo
+def predict(model, image: np.ndarray, spec, n_classes: int,
+            size: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """One photo's (classes, Uncertainty) at its size / ``spec.shrink``.
+    With ``size`` (the photo's height and width), ``image`` is already at the
+    network's size (``inputs.load_small_input``)."""
+    from cloudlabeller.ml.tiles import predict_photo, predict_small
 
-    return predict_photo(_predictor(model), image, int(spec.tile_size), float(spec.overlap),
-                         int(spec.shrink), n_classes, batch=BATCH)
+    tile, overlap, shrink = int(spec.tile_size), float(spec.overlap), int(spec.shrink)
+    if size is not None:
+        return predict_small(_predictor(model), image, size[0], size[1], tile, overlap,
+                             shrink, n_classes, batch=BATCH)
+    return predict_photo(_predictor(model), image, tile, overlap, shrink, n_classes,
+                         batch=BATCH)
 
 
 def _save(path: Path, labels: np.ndarray, uncertainty: np.ndarray, model_name: str) -> None:
@@ -79,7 +86,7 @@ def _save(path: Path, labels: np.ndarray, uncertainty: np.ndarray, model_name: s
 def predict_all(
     model,
     image_names: list[str],
-    image_loader,                       # name -> (H, W, C) uint8
+    image_loader,                       # name -> (H, W, C) uint8, or (small, (H, W))
     out_dir: str | Path,
     spec,
     n_classes: int,
@@ -118,7 +125,10 @@ def predict_all(
             if image is None:                      # a normals model, no normals here
                 progress((i + 1) / total, f"Skipped {name}: no normals ({i + 1}/{total})")
                 continue
-            labels, uncertainty = predict(model, image, spec, n_classes)
+            size = None
+            if isinstance(image, tuple):           # already at the network's size
+                image, size = image
+            labels, uncertainty = predict(model, image, spec, n_classes, size=size)
             del image
             saves.append(saver.submit(_save, out_dir / f"{name}.npz", labels, uncertainty,
                                       model_name))

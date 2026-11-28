@@ -36,7 +36,7 @@ from cloudlabeller.ml import inference
 def fake_predict(monkeypatch):
     calls = []
 
-    def predict(model, image, spec, n_classes):
+    def predict(model, image, spec, n_classes, size=None):
         calls.append(int(image[0, 0, 0]))
         time.sleep(0.02)                             # the GPU's turn
         return np.full((2, 3), image[0, 0, 0], np.int32), np.full((2, 3), 0.25, np.float16)
@@ -120,3 +120,74 @@ def test_visibility_reads_photos_in_parallel(tmp_path, monkeypatch):
         t.join()
     assert peak[0] >= 2
     assert index.get("p0", None, None)[0].tolist() == [0, 1, 2]    # cached in RAM
+
+
+# -- inputs at the network's size -------------------------------------------------------
+def _survey_with_normals(tmp_path, h=37, w=53):
+    from types import SimpleNamespace
+
+    from cloudlabeller.core.dataset import Camera, PointCloud
+
+    rng = np.random.default_rng(2)
+    full = rng.integers(0, 256, (h, w, 3), dtype=np.uint8)
+    camera = Camera(K=np.array([[50.0, 0, w / 2], [0, 50.0, h / 2], [0, 0, 1]]), R=np.eye(3),
+                    t=np.zeros(3), width=w, height=h)
+    cloud = PointCloud(xyz=rng.random((50, 3)).astype(np.float32),
+                       normals=rng.random((50, 3)).astype(np.float32))
+    made = []
+
+    def normal_map(name, frame):
+        made.append(name)
+        return full
+    record = SimpleNamespace(camera=camera)
+    survey = SimpleNamespace(dataset=SimpleNamespace(image_by_name=lambda n: record,
+                                                     dense_cloud=cloud),
+                             cache_dir=tmp_path / "cache", normal_map=normal_map)
+    return survey, full, made
+
+
+def test_normal_maps_at_the_network_size_are_made_once_and_kept(tmp_path):
+    from cloudlabeller.core.survey import Survey
+    from cloudlabeller.ml.tiles import shrink_photo
+
+    survey, full, made = _survey_with_normals(tmp_path)
+    small = Survey.small_normal_map(survey, "a.jpg", 8)
+    assert np.array_equal(small, shrink_photo(full, 8)) and small.shape == (5, 7, 3)
+    again = Survey.small_normal_map(survey, "a.jpg", 8)
+    assert np.array_equal(again, small) and made == ["a.jpg"]       # read, not made again
+    Survey.small_normal_map(survey, "a.jpg", 4)                      # another shrink: made
+    assert made == ["a.jpg", "a.jpg"]
+    assert len(list((tmp_path / "cache" / "normals").glob("a.jpg.*.npy"))) == 1   # the newest
+
+
+def test_the_small_input_equals_the_shrunk_full_input(tmp_path):
+    from PIL import Image
+
+    from cloudlabeller.core.survey import Survey
+    from cloudlabeller.ml.inputs import load_input, load_small_input
+    from cloudlabeller.ml.tiles import shrink_photo
+
+    survey, full, _ = _survey_with_normals(tmp_path)
+    survey.small_normal_map = lambda name, shrink: Survey.small_normal_map(survey, name, shrink)
+    path = tmp_path / "a.png"
+    rgb = np.random.default_rng(3).integers(0, 256, (37, 53, 3), dtype=np.uint8)
+    Image.fromarray(rgb).save(path)
+    small, size = load_small_input(survey, "a.jpg", path, True, 8)
+    assert size == (37, 53)
+    assert np.array_equal(small, shrink_photo(load_input(survey, "a.jpg", path, True), 8))
+    rgb_only, _ = load_small_input(survey, "a.jpg", path, False, 8)
+    assert rgb_only.shape == (5, 7, 3)
+
+
+def test_predicting_from_the_small_input_gives_the_same_result():
+    from cloudlabeller.ml.tiles import predict_photo, predict_small, shrink_photo
+
+    image = np.random.default_rng(5).integers(0, 256, (150, 230, 6), dtype=np.uint8)
+
+    def model(x):                                   # depends on every channel, every pixel
+        v = x.mean(axis=-1, keepdims=True)
+        return np.concatenate([v, 1 - v], axis=-1)
+    full = predict_photo(model, image, 64, 0.35, 8, 2)
+    small = predict_small(model, shrink_photo(image, 8), 150, 230, 64, 0.35, 8, 2)
+    assert np.array_equal(full[0], small[0]) and np.array_equal(full[1], small[1])
+

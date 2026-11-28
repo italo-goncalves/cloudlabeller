@@ -67,8 +67,14 @@ class Grid:
                 yield i, j, i * self.step, j * self.step
 
 
-def grid_for(height: int, width: int, tile: int, overlap: float) -> Grid:
-    buffer = int(tile * overlap)
+def grid_for(height: int, width: int, tile: int, overlap: float, shrink: int = 1) -> Grid:
+    """The grid of ``tile``-px Tiles over a photo. The overlap is rounded down
+    to a whole number of ``shrink`` pixels, so every Tile starts on a pixel of
+    the shrunk photo: at the network's size the Tiles then sit exactly where
+    their predictions are blended. (Unrounded, the default 2048 px, 0.35,
+    shrink 8 put Tiles every 166.5 network pixels but blended them every 167,
+    shifting predictions by up to ~16 photo pixels across a photo.)"""
+    buffer = int(tile * overlap) // shrink * shrink
     step = tile - buffer
 
     def n(size: int) -> int:
@@ -139,7 +145,7 @@ def cut(image: np.ndarray, mask: np.ndarray, tile: int, overlap: float, shrink: 
     Each Tile owns its memory (uint8 image, int16 mask): a view into the
     padded photo would keep the whole photo alive for as long as one of its
     Tiles is, which at full resolution is ~60 MB per photo."""
-    grid = grid_for(image.shape[0], image.shape[1], tile, overlap)
+    grid = grid_for(image.shape[0], image.shape[1], tile, overlap, shrink)
     img = pad(to_uint8(image), grid, 0)
     msk = pad(np.asarray(mask, np.int32), grid, UNLABELLED_ID)
     wts = None
@@ -163,6 +169,23 @@ def cut(image: np.ndarray, mask: np.ndarray, tile: int, overlap: float, shrink: 
     return out
 
 
+def shrink_photo(image: np.ndarray, shrink: int) -> np.ndarray:
+    """A whole photo (H, W[, C]) at the network's size: padded with zeros to
+    a multiple of ``shrink``, then shrunk by area. On the aligned grid
+    (:func:`grid_for`) it equals each Tile shrunk on its own, so a photo is
+    shrunk once instead of once per overlapping Tile."""
+    if shrink == 1:
+        return image
+    h, w = image.shape[:2]
+    ph, pw = -(-h // shrink) * shrink, -(-w // shrink) * shrink
+    if (ph, pw) != (h, w):
+        widths = [(0, ph - h), (0, pw - w)] + [(0, 0)] * (image.ndim - 2)
+        image = np.pad(image, widths, constant_values=0)
+    import cv2
+
+    return cv2.resize(image, (pw // shrink, ph // shrink), interpolation=cv2.INTER_AREA)
+
+
 def predict_photo(predict_batch, image: np.ndarray, tile: int, overlap: float,
                   shrink: int, n_classes: int, batch: int = 8
                   ) -> tuple[np.ndarray, np.ndarray]:
@@ -170,20 +193,31 @@ def predict_photo(predict_batch, image: np.ndarray, tile: int, overlap: float,
     ``shrink`` (rounded up). ``predict_batch(x)`` maps (B, n, n, C) float32
     in [0, 1] to (B, n, n, n_classes) probabilities."""
     h, w = image.shape[:2]
-    grid = grid_for(h, w, tile, overlap)
-    img = pad(image, grid, 0)
+    return predict_small(predict_batch, shrink_photo(image, shrink), h, w, tile, overlap,
+                         shrink, n_classes, batch)
+
+
+def predict_small(predict_batch, small: np.ndarray, height: int, width: int, tile: int,
+                  overlap: float, shrink: int, n_classes: int, batch: int = 8
+                  ) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`predict_photo` of a photo already at the network's size
+    (:func:`shrink_photo`, or a cached normal map beside it): ``height`` and
+    ``width`` are the photo's own."""
+    grid = grid_for(height, width, tile, overlap, shrink)
     n = tile // shrink
     nb = grid.buffer // shrink
     ns = n - nb                                    # the step, at network size
-    weights = feather(n, nb)
     ph, pw = grid.rows * ns + nb, grid.cols * ns + nb
+    widths = [(0, max(0, ph - small.shape[0])), (0, max(0, pw - small.shape[1]))]
+    img = np.pad(small, widths + [(0, 0)] * (small.ndim - 2), constant_values=0)
+    weights = feather(n, nb)
     acc = np.zeros((ph, pw, n_classes), np.float32)
     total = np.zeros((ph, pw), np.float32)
     origins = list(grid.origins())
     for k in range(0, len(origins), batch):
         part = origins[k:k + batch]
-        x = np.stack([shrink_image(img[y:y + tile, xx:xx + tile], shrink)
-                      for _, _, y, xx in part]).astype(np.float32)
+        x = np.stack([img[i * ns:i * ns + n, j * ns:j * ns + n]
+                      for i, j, _, _ in part]).astype(np.float32)
         if x.max() > 1.0:
             x /= 255.0
         probs = np.asarray(predict_batch(x), np.float32)
@@ -192,7 +226,7 @@ def predict_photo(predict_batch, image: np.ndarray, tile: int, overlap: float,
             acc[y0:y0 + n, x0:x0 + n] += p * weights[..., None]
             total[y0:y0 + n, x0:x0 + n] += weights
     probs = acc / np.maximum(total, 1e-6)[..., None]
-    oh, ow = math.ceil(h / shrink), math.ceil(w / shrink)
+    oh, ow = math.ceil(height / shrink), math.ceil(width / shrink)
     probs = probs[:oh, :ow]
     labels = np.argmax(probs, axis=-1).astype(np.int32)
     entropy = -np.sum(probs * np.log(np.clip(probs, 1e-6, 1.0)), axis=-1)
