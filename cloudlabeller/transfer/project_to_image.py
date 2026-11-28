@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from cloudlabeller.core import sources as src
 from cloudlabeller.core.dataset import Camera, PointCloud
 from cloudlabeller.core.label_schema import UNLABELLED_ID
 from cloudlabeller.transfer import projection as hb
@@ -74,6 +75,7 @@ def cloud_layers_to_image(
     splat_radius: int = 2,
     name: str | None = None,
     visibility=None,
+    with_predicted: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """:func:`cloud_to_image`, with each pixel's source and Uncertainty.
 
@@ -83,9 +85,12 @@ def cloud_layers_to_image(
     unlabelled; :func:`cloudlabeller.core.sources.projected`); the points'
     Uncertainty as float16 (NaN unlabelled or unknown). Every array takes the
     same point at each pixel.
-    """
-    from cloudlabeller.core import sources as src
 
+    Points whose labels came from predictions are left out unless
+    ``with_predicted``: only transferred labels go back to the photos
+    (ADR-0006). Each point's index is painted once, over the splat, and the
+    three layers are looked up from it (a third of the painting).
+    """
     h, w = int(camera.height), int(camera.width)
     mask = np.full((h, w), UNLABELLED_ID, dtype=np.int32)
     source = np.zeros((h, w), np.uint8)
@@ -96,18 +101,63 @@ def cloud_layers_to_image(
         pt_idx, pix = hb.visible_point_pixels(cloud, camera)
     if pt_idx.size == 0:
         return mask, source, unc
-    classes = cloud_labels[pt_idx]
-    keep = classes != UNLABELLED_ID
-    idx = pt_idx[keep]
-    cols, rows, classes = pix[keep, 0], pix[keep, 1], classes[keep]
-    kinds = src.projected(point_source[idx])
-    doubt = np.asarray(point_uncertainty[idx], np.float16)
+    idx, cols, rows = _labelled_visible(pt_idx, pix, cloud_labels, point_source, with_predicted)
+    if idx.size == 0:
+        return mask, source, unc
+    which = np.full(h * w, -1, np.int32)               # the point each pixel shows
+    order = np.arange(idx.size, dtype=np.int32)
     r = max(splat_radius, 0)
     for dy in range(-r, r + 1):
+        rr = np.clip(rows + dy, 0, h - 1) * w
         for dx in range(-r, r + 1):
-            rr = np.clip(rows + dy, 0, h - 1)
-            cc = np.clip(cols + dx, 0, w - 1)
-            mask[rr, cc] = classes
-            source[rr, cc] = kinds
-            unc[rr, cc] = doubt
+            which[rr + np.clip(cols + dx, 0, w - 1)] = order
+    hit = np.flatnonzero(which >= 0)
+    shown = idx[which[hit]]
+    mask.reshape(-1)[hit] = cloud_labels[shown]
+    source.reshape(-1)[hit] = src.projected(point_source[shown])
+    unc.reshape(-1)[hit] = np.asarray(point_uncertainty[shown], np.float16)
     return mask, source, unc
+
+
+def _labelled_visible(pt_idx, pix, cloud_labels, point_source, with_predicted: bool):
+    """The visible points that project a label: ``(indices, cols, rows)``."""
+    keep = cloud_labels[pt_idx] != UNLABELLED_ID
+    if not with_predicted:
+        keep &= point_source[pt_idx] != src.PREDICTED
+    return pt_idx[keep], pix[keep, 0], pix[keep, 1]
+
+
+class CloudProjector:
+    """What projecting a labelled cloud into photos needs, held apart from
+    the Project, so a worker thread can use it while the Engine's loop
+    thread owns the Project: the cloud, its labels with their sources and
+    Uncertainty, the photos' cameras and the visibility cache. Built by
+    ``Survey.cloud_projector`` on the loop thread (with copies of the label
+    arrays when they leave it)."""
+
+    def __init__(self, cloud, labels, source, uncertainty, cameras: dict, visibility,
+                 dense: bool) -> None:
+        self.cloud, self.labels, self.source, self.uncertainty = cloud, labels, source, uncertainty
+        self.cameras, self.visibility, self.dense = cameras, visibility, dense
+
+    def layers(self, name: str):
+        """``name``'s projected ``(mask, source, uncertainty)``, or None
+        (no camera): :func:`cloud_layers_to_image`, transferred labels only."""
+        camera = self.cameras.get(name)
+        if camera is None:
+            return None
+        return cloud_layers_to_image(self.cloud, self.labels, self.source, self.uncertainty,
+                                     camera, name=name, visibility=self.visibility)
+
+    def summary(self, name: str) -> tuple[int, float | None]:
+        """How many visible points give ``name`` a transferred label, and their
+        mean Uncertainty (None: none known), without painting the photo:
+        what Cloud → Images needs to mark a photo."""
+        camera = self.cameras.get(name)
+        if camera is None:
+            return 0, None
+        pt_idx, pix = self.visibility.get(name, self.cloud, camera)
+        idx = _labelled_visible(pt_idx, pix, self.labels, self.source, False)[0]
+        u = np.asarray(self.uncertainty[idx], np.float32)
+        known = np.isfinite(u)
+        return int(idx.size), float(u[known].mean()) if known.any() else None

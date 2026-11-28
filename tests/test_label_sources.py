@@ -194,8 +194,11 @@ def test_projected_layers_carry_source_and_uncertainty():
     source = np.array([src.PAINTED, src.PREDICTED, src.NONE], np.uint8)
     unc = np.array([0.0, 0.5, np.nan], np.float16)
     mask, pix_source, pix_unc = cloud_layers_to_image(cloud, labels, source, unc, cam,
-                                                      splat_radius=0)
+                                                      splat_radius=0, with_predicted=True)
     assert np.array_equal(mask, cloud_to_image(cloud, labels, cam, splat_radius=0))
+    only, only_source, _ = cloud_layers_to_image(cloud, labels, source, unc, cam, splat_radius=0)
+    assert set(np.unique(only)) == {-1, 0}           # predictions don't come back
+    assert set(np.unique(only_source)) == {src.NONE, src.CLOUD}
     assert set(np.unique(pix_source[mask == 0])) == {src.CLOUD}
     assert set(np.unique(pix_source[mask == 1])) == {src.PREDICTED}
     assert (pix_source[mask == -1] == src.NONE).all()
@@ -271,3 +274,117 @@ def test_replacing_clears_all_but_the_paint():
     assert n == 3
     store.undo()
     assert store.cloud_labels.tolist() == [2, 1, 1, 1]
+
+
+# -- transfer speed: same results, less work ----------------------------------------------
+def _random_scene(n=4000, seed=0):
+    from cloudlabeller.core.dataset import Camera, PointCloud
+
+    rng = np.random.default_rng(seed)
+    xyz = np.column_stack([rng.uniform(-1, 1, n), rng.uniform(-0.7, 0.7, n),
+                           rng.uniform(4, 6, n)]).astype(np.float32)
+    K = np.array([[60.0, 0, 40], [0, 60.0, 30], [0, 0, 1]])
+    cams = {f"p{k}.jpg": Camera(K=K, R=np.eye(3), t=np.array([0.1 * k, 0.0, 0.0]),
+                                width=80, height=60) for k in range(4)}
+    labels = rng.integers(-1, 3, n).astype(np.int32)
+    source = rng.choice([src.NONE, src.PAINTED, src.HAND, src.CLOUD, src.PREDICTED],
+                        n).astype(np.uint8)
+    source[labels == -1] = src.NONE
+    unc = rng.random(n).astype(np.float16)
+    return PointCloud(xyz=xyz), cams, labels, source, unc
+
+
+def _three_layer_reference(cloud, labels, source, unc, cam, r=2):
+    """The painting as it was: each of the three layers splatted on its own."""
+    from cloudlabeller.transfer import projection as hb
+
+    h, w = cam.height, cam.width
+    mask = np.full((h, w), -1, np.int32)
+    out_s = np.zeros((h, w), np.uint8)
+    out_u = np.full((h, w), np.nan, np.float16)
+    pt_idx, pix = hb.visible_point_pixels(cloud, cam)
+    keep = (labels[pt_idx] != -1) & (source[pt_idx] != src.PREDICTED)
+    idx, cols, rows = pt_idx[keep], pix[keep, 0], pix[keep, 1]
+    for dy in range(-r, r + 1):
+        for dx in range(-r, r + 1):
+            rr, cc = np.clip(rows + dy, 0, h - 1), np.clip(cols + dx, 0, w - 1)
+            mask[rr, cc] = labels[idx]
+            out_s[rr, cc] = src.projected(source[idx])
+            out_u[rr, cc] = unc[idx]
+    return mask, out_s, out_u
+
+
+def test_painting_point_indices_once_gives_the_same_layers():
+    from cloudlabeller.transfer.project_to_image import cloud_layers_to_image
+
+    cloud, cams, labels, source, unc = _random_scene()
+    for cam in cams.values():
+        got = cloud_layers_to_image(cloud, labels, source, unc, cam)
+        want = _three_layer_reference(cloud, labels, source, unc, cam)
+        assert np.array_equal(got[0], want[0]) and np.array_equal(got[1], want[1])
+        assert np.array_equal(got[2], want[2], equal_nan=True)
+
+
+def test_the_projector_sums_up_a_photo_without_painting_it():
+    from cloudlabeller.transfer import projection as hb
+    from cloudlabeller.transfer.project_to_image import CloudProjector
+
+    cloud, cams, labels, source, unc = _random_scene()
+
+    class Vis:
+        def get(self, name, c, cam):
+            return hb.visible_point_pixels(c, cam)
+    projector = CloudProjector(cloud, labels, source, unc, cams, Vis(), dense=True)
+    for name, cam in cams.items():
+        n, mean = projector.summary(name)
+        idx, _ = hb.visible_point_pixels(cloud, cam)
+        ok = idx[(labels[idx] != -1) & (source[idx] != src.PREDICTED)]
+        assert n == ok.size > 0
+        assert mean == pytest.approx(float(unc[ok].astype(np.float32).mean()), rel=1e-5)
+        mask = projector.layers(name)[0]
+        assert (mask != -1).any() == (n > 0)
+    assert projector.summary("nowhere.jpg") == (0, None)
+
+
+def test_prepared_keeps_the_order_and_raises_what_fails():
+    import threading
+    import time
+
+    from cloudlabeller.transfer.project_to_cloud import prepared
+
+    threads = set()
+
+    def fn(k):
+        threads.add(threading.current_thread().name)
+        time.sleep(0.01 * (k % 3))
+        if k == 7:
+            raise ValueError("seven")
+        return k * k
+    out = []
+    with pytest.raises(ValueError):
+        for v in prepared(range(10), fn):
+            out.append(v)
+    assert out == [k * k for k in range(7)]
+    assert any(t.startswith("transfer") for t in threads)
+    assert list(prepared(range(5), lambda k: -k, ahead=0)) == [0, -1, -2, -3, -4]
+
+
+def test_voting_on_threads_gives_what_voting_in_turn_gives(monkeypatch):
+    from cloudlabeller.core.dataset import Dataset, ImageRecord
+    from cloudlabeller.transfer import project_to_cloud as ptc
+    from cloudlabeller.transfer.project_to_image import cloud_to_image
+
+    cloud, cams, labels, source, unc = _random_scene(seed=3)
+    dataset = Dataset(images=[ImageRecord(i, Path(n), c) for i, (n, c) in enumerate(cams.items())])
+    masks = {n: cloud_to_image(cloud, labels, c) for n, c in cams.items()}
+    passes = [ptc.VotePass(src.HAND, ["p0.jpg", "p1.jpg"], masks.get),
+              ptc.VotePass(src.CLOUD, ["p2.jpg", "p3.jpg"], masks.get)]
+    threaded = ptc.vote(cloud, dataset, passes, n_classes=3)
+    monkeypatch.setattr(ptc, "PREPARE_AHEAD", 0)
+    monkeypatch.setattr(ptc.prepared, "__defaults__", (0,))
+    in_turn = ptc.vote(cloud, dataset, passes, n_classes=3)
+    assert np.array_equal(threaded.labels, in_turn.labels)
+    assert np.array_equal(threaded.source, in_turn.source)
+    assert np.array_equal(threaded.uncertainty, in_turn.uncertainty, equal_nan=True)
+    assert (threaded.labels != -1).any()
+

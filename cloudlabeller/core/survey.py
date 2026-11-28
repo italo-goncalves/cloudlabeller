@@ -74,6 +74,65 @@ def next_id(prefix: str, taken, sep: str = "") -> str:
     return f"{prefix}{sep}{max(numbers, default=0) + 1}"
 
 
+class PredictionReader:
+    """A Survey's stored predictions (``predictions/<name>.npz``), with what
+    reading them needs: each photo's size. Holds nothing of the Project, so
+    a worker thread can read with it."""
+
+    def __init__(self, folder: Path, sizes: dict, default_wh) -> None:
+        self.folder, self.sizes, self.default_wh = Path(folder), sizes, default_wh
+
+    def read(self, name: str, key: str):
+        """An array of ``name``'s stored prediction (``labels`` or
+        ``uncertainty``), or None; 0.3.0 predictions (``.npy``) are labels only."""
+        npz = self.folder / f"{name}.npz"
+        if npz.exists():
+            with np.load(npz) as data:
+                return data[key] if key in data else None
+        npy = self.folder / f"{name}.npy"
+        if key == "labels" and npy.exists():
+            return np.load(npy)
+        return None
+
+    def mask(self, name: str):
+        """The prediction upscaled to the photo's size: (H, W) int32 or None.
+        The upscale is a per-class one-hot resample
+        (:func:`~cloudlabeller.core.raster.resample_label_mask`): smooth
+        class boundaries, never a spurious in-between class."""
+        small = self.read(name, "labels")
+        if small is None:
+            return None
+        wh = self.sizes.get(name, self.default_wh)
+        if wh is None or (small.shape[1], small.shape[0]) == tuple(wh):
+            return small.astype(np.int32)
+        from cloudlabeller.core.raster import resample_label_mask
+
+        return resample_label_mask(small, (int(wh[0]), int(wh[1]))).astype(np.int32)
+
+    def uncertainty(self, name: str):
+        u = self.read(name, "uncertainty")
+        return None if u is None else u.astype(np.float32)
+
+    def layers(self, name: str):
+        """The prediction at the photo's size, with its source (``PREDICTED``)
+        and Uncertainty per pixel, or None."""
+        from cloudlabeller.core import sources as src
+
+        pred = self.mask(name)
+        if pred is None:
+            return None
+        h, w = pred.shape
+        unc = self.uncertainty(name)
+        if unc is None:
+            unc = np.full((h, w), np.nan, np.float16)
+        else:
+            rows = np.minimum(np.arange(h) * unc.shape[0] // h, unc.shape[0] - 1)
+            cols = np.minimum(np.arange(w) * unc.shape[1] // w, unc.shape[1] - 1)
+            unc = unc[rows[:, None], cols[None, :]].astype(np.float16)
+        source = np.where(pred != -1, np.uint8(src.PREDICTED), np.uint8(src.NONE))
+        return pred, source.astype(np.uint8), unc
+
+
 #: Bumped when the normal maps Predict caches would come out differently.
 NORMALS_CACHE_VERSION = 1
 
@@ -404,46 +463,42 @@ class Survey:
         found = self._auto_cloud()
         return None if found is None else found[:2]
 
+    def cloud_projector(self, copy: bool = False):
+        """A :class:`~cloudlabeller.transfer.project_to_image.CloudProjector`
+        of the labelled cloud auto masks come from, or None. Made on the
+        Engine's loop thread; with ``copy`` its label arrays are copies, so a
+        worker thread can use it while the Project changes."""
+        found = self._auto_cloud()
+        if found is None:
+            return None
+        from cloudlabeller.transfer.project_to_image import CloudProjector
+
+        cloud, labels, dense = found
+        source, unc = self.labels.provenance(dense)
+        if copy:
+            labels, source, unc = labels.copy(), source.copy(), unc.copy()
+        cameras = {r.name: r.camera for r in self.dataset.images if r.camera is not None}
+        return CloudProjector(cloud, labels, source, unc, cameras, self.visibility_index(),
+                              dense)
+
     def cloud_layers(self, name: str):
         """``name``'s labels projected from the labelled cloud, with each
         pixel's source and Uncertainty (``cloud_layers_to_image``), or None.
         Points whose labels came from predictions are left out: only
         transferred labels go back to the photos."""
-        found = self._auto_cloud()
-        record = self.dataset.image_by_name(name)
-        if found is None or record is None or record.camera is None:
-            return None
-        from cloudlabeller.transfer.project_to_image import cloud_layers_to_image
+        projector = self.cloud_projector()
+        return None if projector is None else projector.layers(name)
 
-        from cloudlabeller.core import sources as src
-
-        cloud, labels, dense = found
-        source, unc = self.labels.provenance(dense)
-        # Only transferred labels come back, never predictions (ADR-0006).
-        predicted = source == src.PREDICTED
-        if predicted.any():
-            labels = np.where(predicted, -1, labels).astype(np.int32)
-        return cloud_layers_to_image(cloud, labels, source, unc, record.camera,
-                                     name=name, visibility=self.visibility_index())
+    def prediction_reader(self) -> "PredictionReader":
+        """The stored predictions, readable from a worker thread."""
+        sizes = {r.name: (int(r.camera.width), int(r.camera.height))
+                 for r in self.dataset.images if r.camera is not None}
+        return PredictionReader(self.predictions_dir, sizes, self.source_resolution())
 
     def prediction_layers(self, name: str):
         """``name``'s prediction at the photo's size, with its source
         (``PREDICTED``) and Uncertainty per pixel, or None."""
-        from cloudlabeller.core import sources as src
-
-        pred = self.prediction_mask(name)
-        if pred is None:
-            return None
-        h, w = pred.shape
-        unc = self.prediction_uncertainty(name)
-        if unc is None:
-            unc = np.full((h, w), np.nan, np.float16)
-        else:
-            rows = np.minimum(np.arange(h) * unc.shape[0] // h, unc.shape[0] - 1)
-            cols = np.minimum(np.arange(w) * unc.shape[1] // w, unc.shape[1] - 1)
-            unc = unc[rows[:, None], cols[None, :]].astype(np.float16)
-        source = np.where(pred != -1, np.uint8(src.PREDICTED), np.uint8(src.NONE))
-        return pred, source.astype(np.uint8), unc
+        return self.prediction_reader().layers(name)
 
     def render_auto_layers(self, name: str):
         """``name``'s auto mask with its sources and Uncertainty: its U-Net
@@ -577,39 +632,16 @@ class Survey:
 
     def prediction_mask(self, name: str):
         """``name``'s U-Net prediction upscaled to the photo's resolution:
-        (H, W) int32 or None. The upscale is a per-class one-hot resample
-        (:func:`~cloudlabeller.core.raster.resample_label_mask`): smooth
-        class boundaries, never a spurious in-between class."""
-        small = self._prediction(name, "labels")
-        if small is None:
-            return None
-        wh = self.source_resolution()
-        record = self.dataset.image_by_name(name)
-        if record is not None and record.camera is not None:
-            wh = (record.camera.width, record.camera.height)
-        if wh is None or (small.shape[1], small.shape[0]) == wh:
-            return small.astype(np.int32)
-        from cloudlabeller.core.raster import resample_label_mask
-
-        return resample_label_mask(small, (int(wh[0]), int(wh[1]))).astype(np.int32)
+        (H, W) int32 or None (:meth:`PredictionReader.mask`)."""
+        return self.prediction_reader().mask(name)
 
     def _prediction(self, name: str, key: str):
-        """An array of ``name``'s stored prediction (``labels`` or
-        ``uncertainty``), or None; 0.3.0 predictions (``.npy``) are labels only."""
-        npz = self.predictions_dir / f"{name}.npz"
-        if npz.exists():
-            with np.load(npz) as data:
-                return data[key] if key in data else None
-        npy = self.predictions_dir / f"{name}.npy"
-        if key == "labels" and npy.exists():
-            return np.load(npy)
-        return None
+        return self.prediction_reader().read(name, key)
 
     def prediction_uncertainty(self, name: str):
         """``name``'s Uncertainty (0 sure .. 1 unsure) at the prediction's
         size, as float32, or None."""
-        u = self._prediction(name, "uncertainty")
-        return None if u is None else u.astype(np.float32)
+        return self.prediction_reader().uncertainty(name)
 
     def source_resolution(self, cache: bool = True) -> tuple[int, int] | None:
         """(width, height) of the Survey's photos: from a solved camera, else

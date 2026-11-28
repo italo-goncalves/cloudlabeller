@@ -28,8 +28,9 @@ gets the source that decided it and an Uncertainty from those votes.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Callable, Sequence
+from typing import Callable, Iterable, Iterator, Sequence
 
 import numpy as np
 
@@ -39,6 +40,29 @@ from cloudlabeller.core.label_schema import UNLABELLED_ID
 from cloudlabeller.transfer import projection as hb
 
 ProgressFn = Callable[[float, str], None]
+
+#: Photos prepared ahead (visibility read, mask fetched and sampled) by as many threads.
+PREPARE_AHEAD = 2
+
+
+def prepared(items: Iterable, fn: Callable, ahead: int = PREPARE_AHEAD) -> Iterator:
+    """``fn(item)`` for each item, in order, with up to ``ahead`` of them
+    worked out on threads while the caller uses the previous one. ``fn``
+    must touch nothing the caller changes meanwhile (NumPy and file reads
+    release the GIL, so the threads really run alongside)."""
+    items = list(items)
+    if ahead <= 0 or len(items) < 2:
+        for item in items:
+            yield fn(item)
+        return
+    with ThreadPoolExecutor(ahead, thread_name_prefix="transfer") as pool:
+        futures = [pool.submit(fn, item) for item in items[:ahead]]
+        for k in range(len(items)):
+            result = futures[k].result()
+            if k + ahead < len(items):
+                futures.append(pool.submit(fn, items[k + ahead]))
+            futures[k] = None
+            yield result
 
 
 class MaskSource:
@@ -102,7 +126,12 @@ def vote(
     only label points no earlier pass reached.
 
     Each photo's mask is fetched once per pass that lists it, so a lazy
-    renderer renders it once per pass.
+    renderer renders it once per pass. :data:`PREPARE_AHEAD` threads read
+    the next photos' visibility, fetch their masks and sample them while
+    this thread adds up the votes, so ``VotePass.mask`` must be safe to call
+    from a thread. A photo's visible points are each other's distinct, so
+    their votes are plain increments, counted in uint16 (a pass has fewer
+    than 65,536 photos).
     """
     n = cloud.n_points
     k = max(n_classes, 1)
@@ -112,33 +141,39 @@ def vote(
     records = {r.name: r for r in dataset.solved_images() if r.camera is not None}
     work = [(p, [records[nm] for nm in p.names if nm in records]) for p in passes]
     total = max(sum(len(rs) for _, rs in work), 1)
-    votes = np.zeros((n, k), np.int32)        # reused between passes
+    votes = np.zeros((n, k), np.uint16)       # reused between passes
     views = np.zeros(n, np.uint64)
     done = 0
     for p, recs in work:
         votes[:] = 0
         views[:] = 0
         used = 0
-        for record in recs:
-            done += 1
+
+        def sample(record, p=p):
+            """The votes one photo casts: (points, classes, view bits), or None."""
             mask = p.mask(record.name)
             if mask is None or not (mask != UNLABELLED_ID).any():
-                progress(done / total, "")
-                continue
-            used += 1
+                return None
             if visibility is not None:
                 pt_idx, pix = visibility.get(record.name, cloud, record.camera)
             else:
                 pt_idx, pix = hb.visible_point_pixels(cloud, record.camera)
-            if pt_idx.size:
-                h, w = mask.shape
-                cols = np.clip(pix[:, 0], 0, w - 1)
-                rows = np.clip(pix[:, 1], 0, h - 1)
-                sampled = mask[rows, cols]
-                keep = (sampled != UNLABELLED_ID) & (labels[pt_idx] == UNLABELLED_ID)
-                idx = pt_idx[keep]
-                np.add.at(votes, (idx, sampled[keep]), 1)
-                views[idx] |= src.view_bits(cloud.xyz[idx], record.camera.position)
+            h, w = mask.shape
+            sampled = mask[np.clip(pix[:, 1], 0, h - 1), np.clip(pix[:, 0], 0, w - 1)]
+            # ``labels`` changes only between passes, never while one samples.
+            keep = (sampled != UNLABELLED_ID) & (labels[pt_idx] == UNLABELLED_ID)
+            idx = pt_idx[keep]
+            return idx, sampled[keep], src.view_bits(cloud.xyz[idx], record.camera.position)
+
+        for record, cast in zip(recs, prepared(recs, sample)):
+            done += 1
+            if cast is None:
+                progress(done / total, "")
+                continue
+            used += 1
+            idx, classes, bits = cast
+            votes[idx, classes] += 1
+            views[idx] |= bits
             progress(done / total, f"images → cloud ({record.name}, {used} projected)")
         reached = np.flatnonzero(votes.any(axis=1))
         if reached.size:

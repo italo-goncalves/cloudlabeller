@@ -421,7 +421,8 @@ keep theirs. Returns the number of points updated. Problems:
 ### `transfer.cloud_to_images`
 `{survey}` → `{cloud, auto_labelled}`. A long request. Marks `auto` every solved photo
 the user hasn't drawn on that the labelled cloud reaches, and records the
-mean Uncertainty of its projected labels (the photo rows' `uncertainty`).
+mean Uncertainty of the points that label it (the photo rows' `uncertainty`;
+read off the photo's visible points, nothing is painted).
 Only transferred labels go back (hand-drawn and from the cloud): points
 whose labels came from predictions project as unlabelled, there and in
 every overlay. Where the projection reaches, its label and source replace

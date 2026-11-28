@@ -663,18 +663,6 @@ def sync_mesh_labels(engine: Engine, survey) -> None:
 
 
 # -- transfers -----------------------------------------------------------------------
-def _labelled_source(survey):
-    """The cloud whose labels are projected onto photos: dense when labelled."""
-    ds, lb = survey.dataset, survey.labels
-    if (ds.dense_cloud is not None and lb.dense_cloud_labels is not None
-            and len(lb.dense_cloud_labels) == ds.dense_cloud.n_points
-            and (lb.dense_cloud_labels != UNLABELLED_ID).any()):
-        return "dense", ds.dense_cloud, lb.dense_cloud_labels.copy()
-    if lb.cloud_labels is not None and (lb.cloud_labels != UNLABELLED_ID).any():
-        return "sparse", ds.cloud, lb.cloud_labels.copy()
-    return None
-
-
 def _mark_auto(survey, counts: dict, min_px: int) -> list[str]:
     marked = [name for name, n_px in counts.items() if n_px >= min_px]
     for name in marked:
@@ -716,8 +704,13 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
         raise Problem("transfer.no_labelled_images", "No photo is labelled yet.")
     sparse, dense = ds.cloud, ds.dense_cloud
     vis = survey.visibility_index()
-    found = survey._auto_cloud()
-    projected_from = None if found is None else ("dense" if found[2] else "sparse")
+    # What the worker reads, taken here on the loop thread (only it touches
+    # the Project): copies of the projected cloud's labels, the stored
+    # predictions' reader, the photos' adjacency.
+    projector = survey.cloud_projector(copy=True) if auto_names else None
+    projected_from = None if projector is None else ("dense" if projector.dense else "sparse")
+    predictions = survey.prediction_reader() if ml_names else None
+    adj = survey.image_adjacency() if auto_names else None
 
     def only(layers, code):
         """A layered mask's labels of one source (None: none of them)."""
@@ -727,14 +720,21 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
         mask[layers[1] != code] = UNLABELLED_ID
         return mask
 
+    def projected_layers(name):
+        return None if projector is None else projector.layers(name)
+
+    def predicted_layers(name):
+        if predictions is not None and name in ml_set:
+            return predictions.layers(name)
+        return projected_layers(name)
+    ml_set = set(ml_names)
+
     def work(progress):
         covering = auto_names
-        if auto_names:
-            adj = survey.image_adjacency()
-            if adj is not None:
-                from cloudlabeller.photogrammetry.adjacency import select_covering
+        if auto_names and adj is not None:
+            from cloudlabeller.photogrammetry.adjacency import select_covering
 
-                covering = select_covering(auto_names, adj)
+            covering = select_covering(auto_names, adj)
         n_images = len(user_names) + len(covering) + len(ml_names)
         progress(0.0, f"Transferring labels from {n_images} images")
         out = {"images": n_images}
@@ -744,10 +744,9 @@ def transfer_images_to_cloud(engine: Engine, params: dict) -> Deferred:
             projected = covering if kind != projected_from else []
             passes = [
                 VotePass(src.HAND, user_names, masks.get),
-                VotePass(src.CLOUD, projected,
-                         lambda n: only(survey.cloud_layers(n), src.CLOUD)),
+                VotePass(src.CLOUD, projected, lambda n: only(projected_layers(n), src.CLOUD)),
                 VotePass(src.PREDICTED, ml_names + (projected if include_predictions else []),
-                         lambda n: (only(survey.render_auto_layers(n), src.PREDICTED))),
+                         lambda n: only(predicted_layers(n), src.PREDICTED)),
             ]
             share = 0.96 / len(targets)
             out[kind] = vote(cloud, ds, passes, n_classes,
@@ -782,34 +781,27 @@ def transfer_cloud_to_images(engine: Engine, params: dict) -> Deferred:
     photo's prediction, label and source, wherever they reach. No masks are
     stored: overlays are rendered from the cloud on request (``image.mask``)."""
 
+    from cloudlabeller.transfer.project_to_cloud import prepared
+
     survey = _survey(engine, params)
     if survey.dataset.cloud is None:
         raise Problem("transfer.no_cloud", "Run SfM first.")
-    source = _labelled_source(survey)
-    if source is None:
+    # A copy for the worker, taken on the loop thread (only it touches the Project).
+    projector = survey.cloud_projector(copy=True)
+    if projector is None:
         raise Problem("transfer.cloud_unlabelled", "Label the cloud first.")
-    kind, cloud, cloud_labels_ = source
-    targets = [(r.name, r.camera) for r in survey.dataset.solved_images()
+    kind = "dense" if projector.dense else "sparse"
+    targets = [r.name for r in survey.dataset.solved_images()
                if survey.labels.status_of(r.name) != "user"]
-    vis = survey.visibility_index()
-
-    from cloudlabeller.transfer.project_to_image import cloud_layers_to_image
-
-    point_source, point_unc = survey.labels.provenance(dense=kind == "dense")
-    point_source, point_unc = point_source.copy(), point_unc.copy()
-    # Only transferred labels go back to the photos, never predictions that
-    # voted on the cloud (ADR-0006): those points project as unlabelled.
-    cloud_labels_[point_source == src.PREDICTED] = UNLABELLED_ID
 
     def work(progress):
+        # Marking a photo needs only whether transferred labels reach it, and
+        # their mean Uncertainty: read off its visible points, nothing painted.
         counts, doubt = {}, {}
-        for i, (name, cam) in enumerate(targets, 1):
-            mask, _, unc = cloud_layers_to_image(cloud, cloud_labels_, point_source, point_unc,
-                                                 cam, name=name, visibility=vis)
-            counts[name] = int((mask != UNLABELLED_ID).sum())
-            known = np.isfinite(unc)
-            doubt[name] = float(unc[known].astype(np.float32).mean()) if known.any() else None
-            progress(i / max(len(targets), 1), f"{name}: {counts[name]:,} px")
+        for i, (name, (n, mean)) in enumerate(
+                zip(targets, prepared(targets, projector.summary)), 1):
+            counts[name], doubt[name] = n, mean
+            progress(i / max(len(targets), 1), f"{name}: {n:,} labelled points")
         return counts, doubt
 
     def finish(out):
@@ -856,10 +848,9 @@ def transfer_propagate(engine: Engine, params: dict) -> Deferred:
                if r.name != name and labels.status_of(r.name) != "user"]
     vis = survey.visibility_index()
     mask = mask.copy()
+    overlap = survey.overlapping_images(name)          # on the loop thread: it reads the Survey
 
     def work(progress):
-        progress(0.0, f"Finding images overlapping {name}")
-        overlap = survey.overlapping_images(name)
         cand = targets if overlap is None else [t for t in targets if t[0] in overlap]
         votes = vote(cloud, Dataset(images=[record]),
                      [VotePass(src.HAND, [name], {name: mask}.get)], n_classes, visibility=vis)
