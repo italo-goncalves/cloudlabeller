@@ -94,7 +94,9 @@ class VisibilityIndex:
         """Visible (indices, (col,row) pixels) of ``cloud`` in camera ``name``.
 
         Loads from RAM/disk when the fingerprints match; otherwise computes,
-        stores, and returns. Thread-safe.
+        stores, and returns. Thread-safe: the lock guards only the RAM cache,
+        so threads loading different photos read the disk at the same time
+        (Predict prepares the next photos while the GPU works).
         """
         cfp = cloud_fingerprint(cloud)
         xfp = camera_fingerprint(camera)
@@ -104,16 +106,18 @@ class VisibilityIndex:
                 self._ram.move_to_end(key)
                 return self._ram[key]
 
-            path = self.dir / f"{name}.{cfp[:8]}.npz"
-            entry = self._load(path, cfp, xfp)
-            if entry is None:
-                idx, pix = visible_point_pixels(cloud, camera)
-                entry = (np.asarray(idx, np.int64), np.asarray(pix, np.int32))
+        path = self.dir / f"{name}.{cfp[:8]}.npz"
+        entry = self._load(path, cfp, xfp)
+        if entry is None:
+            idx, pix = visible_point_pixels(cloud, camera)
+            entry = (np.asarray(idx, np.int64), np.asarray(pix, np.int32))
+            with self._lock:                 # one photo's files at a time
                 self._store(name, path, entry, cfp, xfp)
+        with self._lock:
             self._ram[key] = entry
             while len(self._ram) > _RAM_ENTRIES:
                 self._ram.popitem(last=False)
-            return entry
+        return entry
 
     # -- disk --------------------------------------------------------------
     def _load(self, path: Path, cfp: str, xfp: str):

@@ -215,6 +215,11 @@ both Surveys predicts a held-out third one.
 
 ## Later
 
+- **Normal maps at the network's size**: splat the dense cloud's normals
+  straight into the shrunk Tile (with shrink 8, 64 times fewer pixels)
+  instead of at full size and shrinking. It is most of a normals model's
+  time per photo in Predict (about 2 s of 2.7 on FIDA), but training must
+  use the same path, so normals models trained before need retraining.
 - **Active learning**: the model proposes which uncertain photos to label
   next, ranked by their Uncertainty.
 - **Ground-scale Tiles**: a Tile size in metres from each photo's ground
