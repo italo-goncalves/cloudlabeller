@@ -30,6 +30,12 @@ export function MessageDialog({ title, text }: { title: string; text: string }) 
   );
 }
 
+/** Whether a question's buttons (its answers and Cancel) need a wide dialog:
+ *  a narrow one holds about 40 characters of button labels in a row. */
+export function needsWide(answers: string[]): boolean {
+  return ["Cancel", ...answers].join("").length > 40;
+}
+
 export function ConfirmDialog({
   title,
   text,
@@ -49,6 +55,7 @@ export function ConfirmDialog({
   return (
     <Dialog
       title={title}
+      wide={needsWide(answers)}
       onClose={() => answer(null)}
       footer={
         <>

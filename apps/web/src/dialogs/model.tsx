@@ -10,32 +10,37 @@ import { job } from "../jobs/flows";
 import { useApp } from "../state/app";
 import { Button, Check, Dialog, Field, NumberInput, Radios, TextInput } from "../ui/controls";
 import { useClose } from "./common";
+import { networkSize, powerOfTwoStep } from "./modelSpec";
 import { useFacts } from "./reconstruction";
 
 export function ModelSpecDialog() {
   const app = useApp();
   const close = useClose();
   const [spec, setSpec] = useState<api.ModelSpec | null>(null);
-  const [preview, setPreview] = useState<{ size: [number, number] | null; problem: string | null }>(
-    { size: null, problem: null },
-  );
+  // What the Engine refused on Save; cleared by the next change.
+  const [refused, setRefused] = useState<string | null>(null);
   const [defaultTile, setDefaultTile] = useState<number | null>(null);
   useEffect(() => {
     api
       .modelSpec()
       .then((r) => {
         setSpec(r.spec);
-        setPreview({ size: r.training_size, problem: r.problem });
         setDefaultTile(r.default_tile_size);
       })
       .catch((e) => app.fail(e, "Couldn't read the model's settings"));
   }, [app.fail]);
-  const set = (p: Partial<api.ModelSpec>) => spec && setSpec({ ...spec, ...p });
+  const set = (p: Partial<api.ModelSpec>) => {
+    if (!spec) return;
+    setSpec({ ...spec, ...p });
+    setRefused(null);
+  };
+  const net = spec ? networkSize(spec) : null;
+  const problem = net?.problem ?? refused;
   const save = async () => {
     if (!spec) return;
     try {
       const r = await api.setModelSpec(spec);
-      if (r.problem) setPreview({ size: r.training_size, problem: r.problem });
+      if (r.problem) setRefused(r.problem);
       else close();
     } catch (e) {
       app.fail(e, "Couldn't save the model's settings");
@@ -75,9 +80,8 @@ export function ModelSpecDialog() {
                 id={id}
                 min={32}
                 max={8192}
-                step={32}
                 value={spec.tile_size}
-                onChange={(v) => set({ tile_size: v })}
+                onChange={(v) => set({ tile_size: powerOfTwoStep(spec.tile_size, v, 32, 8192) })}
               />
             )}
           </Field>
@@ -182,12 +186,12 @@ export function ModelSpecDialog() {
               without one. On one site it halved the errors.
             </p>
           )}
-          {preview.problem ? (
-            <p className="text-danger">{preview.problem}</p>
+          {problem ? (
+            <p className="text-danger">{problem}</p>
           ) : (
-            preview.size && (
+            net?.size && (
               <p className="text-fg-muted">
-                The network sees {preview.size[0]} × {preview.size[1]} px per Tile (when saved).
+                The network sees {net.size} × {net.size} px per Tile.
               </p>
             )
           )}

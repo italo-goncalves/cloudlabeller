@@ -78,6 +78,8 @@ let tickets = 0;
 export function AppProvider({ children }: { children: ReactNode }) {
   const [state, dispatch] = useReducer(reduce, initialState);
   const busyRef = useRef<{ plan?: number; ticket?: string } | null>(null);
+  // The running long request's progress lines for the Log (one runs at a time).
+  const longLog = useRef<ReturnType<typeof progressLog> | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -104,13 +106,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
           });
           void refresh();
           break;
-        case "request.progress":
-          dispatch({
-            type: "progress",
-            fraction: typeof p.fraction === "number" ? p.fraction : null,
-            message: String(p.message ?? ""),
-          });
+        case "request.progress": {
+          const fraction = typeof p.fraction === "number" ? p.fraction : null;
+          const message = String(p.message ?? "");
+          dispatch({ type: "progress", fraction, message });
+          const text = longLog.current?.line(fraction, message);
+          if (text) dispatch({ type: "log", text });
           break;
+        }
         case "engine.log":
           dispatch({ type: "log", text: `Engine: ${String(p.message ?? "")}`, err: true });
           break;
@@ -236,9 +239,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const ticket = `t${++tickets}`;
     busyRef.current = { ticket };
     dispatch({ type: "busy", busy: { label, ticket, fraction: null, message: "", waiting: null } });
+    dispatch({ type: "log", text: `=== ${label} ===` });
+    longLog.current = progressLog();
     try {
       return await call(ticket);
     } finally {
+      longLog.current = null;
       busyRef.current = null;
       dispatch({ type: "busy", busy: null });
     }
