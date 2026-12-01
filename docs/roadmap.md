@@ -8,7 +8,10 @@ does. **Later** is unordered. **Dropped** records what was taken off, and
 why, so it isn't proposed again. An item moves by editing this file, and
 leaves the file when it is built.*
 
-Last released: **0.4.0** (2026-11-28), Surveys. A Project is divided into
+Last released: **0.4.1** (2026-12-01), training: balanced cross-entropy
+and the other losses in `ml/losses.py`, zoom-and-rotate augmentation and
+test-time flips, on by default (`docs/research/augmentation.md`). Before it,
+**0.4.0** (2026-11-28), Surveys. A Project is divided into
 Surveys, each with its own Photos and kept Reconstructions, aligned by a
 stored transform and tied together by GCPs
 ([ADR-0005](adr/0005-reconstructions-are-kept-and-aligned-by-a-stored-transform.md)).
@@ -47,7 +50,7 @@ Not chosen yet: by default, the first theme in **Next**.
    *Why here:* everything here needs Surveys aligned into one Project frame.
 2. **The ML track**, which can run alongside 0.5.0 because it
    leaves the data model alone.
-   - ~~Losses in a new, unlocked `ml/losses.py`~~ (done, unreleased):
+   - ~~Losses in a new, unlocked `ml/losses.py`~~ (done in 0.4.1):
      cross-entropy with optional inverse-frequency Class weights, focal,
      soft Dice and cross-entropy + Dice, all ignoring unlabelled pixels. On
      Lomito, balanced cross-entropy recovered the rare Classes best
