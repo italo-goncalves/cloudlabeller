@@ -47,10 +47,13 @@ Not chosen yet: by default, the first theme in **Next**.
    *Why here:* everything here needs Surveys aligned into one Project frame.
 2. **The ML track**, which can run alongside 0.5.0 because it
    leaves the data model alone.
-   - Losses in a new, unlocked `ml/losses.py`: weighted cross-entropy (with
-     inverse-frequency class weights), focal, soft Dice or Tversky, and
-     cross-entropy plus Dice (the default). All of them ignore unlabelled
-     pixels.
+   - ~~Losses in a new, unlocked `ml/losses.py`~~ (done, unreleased):
+     cross-entropy with optional inverse-frequency Class weights, focal,
+     soft Dice and cross-entropy + Dice, all ignoring unlabelled pixels. On
+     Lomito, balanced cross-entropy recovered the rare Classes best
+     (`docs/research/loss-functions.md`). Warp augmentation and test-time
+     flips came out of the same work and are on by default
+     (`docs/research/augmentation.md`).
    - Diagnostics saved with each model and shown in a Model pane:
      - curves per epoch, training against validation;
      - a confusion matrix plus IoU, precision and recall per Class;

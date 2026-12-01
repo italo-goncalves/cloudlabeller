@@ -108,6 +108,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--batch-size", type=int, default=2)
     p.add_argument("--val-fraction", type=float, default=0.2)
     p.add_argument("--augment-rolls", type=int, default=5)
+    p.add_argument("--warp", action="store_true",
+                   help="also zoom and rotate the training Tiles (tile_dataset.warp)")
     p.add_argument("--include-auto", action="store_true",
                    help="add cloud-projected (auto) images at half weight")
     p.add_argument("--weight-by-uncertainty", action="store_true",
@@ -141,7 +143,7 @@ def main(argv: list[str]) -> int:
     from cloudlabeller.core.project import Project
     from cloudlabeller.ml import model_store, trainer
     from cloudlabeller.ml.dataset_builder import build_tile_set
-    from cloudlabeller.ml.unet import build_model_from_spec
+    from cloudlabeller.ml.unet import build_model_from_spec, compile_model, loss_from_spec
 
     progress(0.0, "Opening project…")
     proj = Project.open(args.project_root)
@@ -177,7 +179,7 @@ def main(argv: list[str]) -> int:
                       "cannot resume; train a fresh model",
                       manifest["n_classes"], n_classes)
             return 2
-        spec = ModelSpec.from_dict(manifest.get("spec"))
+        spec = ModelSpec.from_manifest(manifest.get("spec"))
     else:
         spec = proj.model_spec()
         error = spec.validate()
@@ -257,19 +259,30 @@ def main(argv: list[str]) -> int:
     if val_set is not None and not val_set.samples:
         val_set = None
 
+    weights = None
+    if spec.balance_classes and spec.loss != "dice":
+        # Counted on the Tiles trained on, as the loss sees them.
+        from cloudlabeller.ml.losses import class_weights, label_counts
+
+        weights = class_weights(label_counts((s.mask for s in train_set.samples), n_classes))
+        log.info("Class weights: %s", ", ".join(
+            f"{c.name} {w:.2f}" for c, w in zip(proj.schema.classes, weights)))
+
     if args.resume:
         progress(0.01 + CUTTING, f"Loading model '{args.name}' to continue training…")
         model, _ = model_store.load_model(proj.ml_dir, args.name)
+        compile_model(model, loss_from_spec(spec, weights))
     else:
         progress(0.01 + CUTTING, f"Building U-Net ({spec.channels} ch × {spec.blocks} "
                        f"blocks, {n_classes} classes)…")
-        model = build_model_from_spec(spec, n_classes, in_channels=spec.in_channels)
+        model = build_model_from_spec(spec, n_classes, in_channels=spec.in_channels,
+                                      class_weights=weights)
 
     model, metrics, outcome = trainer.train(
         model, train_set, val_set,
         steps=None if args.epochs else args.steps, epochs=args.epochs,
         batch_size=args.batch_size, augment_rolls=args.augment_rolls,
-        patience=args.patience,
+        warp_tiles=args.warp, patience=args.patience,
         progress=lambda f, m="": progress(0.01 + CUTTING + (0.97 - 0.01 - CUTTING) * f, m),
         should_stop=should_stop)
 
@@ -284,7 +297,7 @@ def main(argv: list[str]) -> int:
         input_size=(n, n), in_channels=spec.in_channels,
         class_names=[c.name for c in proj.schema.classes], metrics=kept,
         history=history, surveys=wanted, best_epoch=before + best,
-        monitor=outcome["monitor"])
+        monitor=outcome["monitor"], class_weights=weights)
     print_result({
         "name": model_store.sanitize_name(args.name),
         "steps_per_epoch": outcome["steps_per_epoch"],

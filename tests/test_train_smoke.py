@@ -156,7 +156,7 @@ def test_train_and_predict_cli_subprocess(tmp_path):
     proj.save_manifest()
     out = run("cloudlabeller.ml.train_cli", "--name", "cli smoke",
               "--epochs", "1", "--batch-size", "1", "--augment-rolls", "0",
-              "--val-fraction", "0", "--resume")
+              "--val-fraction", "0", "--resume", "--warp")
     assert out["resumed"] is True
     assert out["epochs_run"] == 1
     manifest = json.loads((proj.ml_dir / "models" / "cli smoke" /
@@ -167,7 +167,8 @@ def test_train_and_predict_cli_subprocess(tmp_path):
     assert manifest["monitor"] == "loss"                   # nothing held out
     assert manifest["best_epoch"] == first                 # the resumed run's only epoch
 
-    out = run("cloudlabeller.ml.predict_cli", "--model", "cli smoke", "--surveys", "s1")
+    out = run("cloudlabeller.ml.predict_cli", "--model", "cli smoke", "--surveys", "s1",
+              "--flip")
     # every photo, the painted ones too: a prediction only fills their gaps (ADR-0006)
     assert sorted(p["name"] for p in out["predicted"]) == ["a.jpg", "b.jpg", "c.jpg"]
     with np.load(proj.survey("s1").predictions_dir / "c.jpg.npz") as pred:

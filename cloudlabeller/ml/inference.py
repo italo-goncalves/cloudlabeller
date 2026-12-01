@@ -62,19 +62,34 @@ def _predictor(model):
     return fn
 
 
+def with_flips(predict_batch):
+    """``predict_batch`` averaged with its prediction of the mirrored Tiles,
+    mirrored back (test-time augmentation). A normal map's x component
+    (channel 3, encoded so 0.5 is 0) turns around with the mirror."""
+    def both(x):
+        mirrored = x[:, :, ::-1].copy()
+        if x.shape[-1] > 3:
+            mirrored[..., 3] = 1.0 - mirrored[..., 3]
+        flipped = np.asarray(predict_batch(mirrored))[:, :, ::-1]
+        return (np.asarray(predict_batch(x)) + flipped) / 2
+    return both
+
+
 def predict(model, image: np.ndarray, spec, n_classes: int,
-            size: tuple[int, int] | None = None) -> tuple[np.ndarray, np.ndarray]:
+            size: tuple[int, int] | None = None, flip: bool = False
+            ) -> tuple[np.ndarray, np.ndarray]:
     """One photo's (classes, Uncertainty) at its size / ``spec.shrink``.
     With ``size`` (the photo's height and width), ``image`` is already at the
-    network's size (``inputs.load_small_input``)."""
+    network's size (``inputs.load_small_input``). ``flip`` averages each
+    Tile's prediction with its mirror image's (:func:`with_flips`)."""
     from cloudlabeller.ml.tiles import predict_photo, predict_small
 
     tile, overlap, shrink = int(spec.tile_size), float(spec.overlap), int(spec.shrink)
+    fn = with_flips(_predictor(model)) if flip else _predictor(model)
     if size is not None:
-        return predict_small(_predictor(model), image, size[0], size[1], tile, overlap,
+        return predict_small(fn, image, size[0], size[1], tile, overlap,
                              shrink, n_classes, batch=BATCH)
-    return predict_photo(_predictor(model), image, tile, overlap, shrink, n_classes,
-                         batch=BATCH)
+    return predict_photo(fn, image, tile, overlap, shrink, n_classes, batch=BATCH)
 
 
 def _save(path: Path, labels: np.ndarray, uncertainty: np.ndarray, model_name: str) -> None:
@@ -92,9 +107,10 @@ def predict_all(
     n_classes: int,
     model_name: str = "",
     progress: ProgressFn = lambda f, m: None,
+    flip: bool = False,
 ) -> dict[str, float]:
     """Predict every photo; save ``<name>.npz``; return name -> its mean
-    Uncertainty.
+    Uncertainty. ``flip``: test-time flips (:func:`with_flips`).
 
     The GPU shouldn't wait for the CPU: while it predicts one photo,
     :data:`PREFETCH` threads prepare the next ones (decoding the JPEG and
@@ -128,7 +144,7 @@ def predict_all(
             size = None
             if isinstance(image, tuple):           # already at the network's size
                 image, size = image
-            labels, uncertainty = predict(model, image, spec, n_classes, size=size)
+            labels, uncertainty = predict(model, image, spec, n_classes, size=size, flip=flip)
             del image
             saves.append(saver.submit(_save, out_dir / f"{name}.npz", labels, uncertainty,
                                       model_name))

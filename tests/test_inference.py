@@ -36,7 +36,7 @@ from cloudlabeller.ml import inference
 def fake_predict(monkeypatch):
     calls = []
 
-    def predict(model, image, spec, n_classes, size=None):
+    def predict(model, image, spec, n_classes, size=None, flip=False):
         calls.append(int(image[0, 0, 0]))
         time.sleep(0.02)                             # the GPU's turn
         return np.full((2, 3), image[0, 0, 0], np.int32), np.full((2, 3), 0.25, np.float16)

@@ -81,11 +81,13 @@ def save_model(model, ml_dir: str | Path, name: str, *, spec: ModelSpec,
                class_names: list[str] | None = None,
                in_channels: int = 3, metrics: dict | None = None,
                history: dict | None = None, surveys: list[str] | None = None,
-               best_epoch: int | None = None, monitor: str | None = None) -> Path:
+               best_epoch: int | None = None, monitor: str | None = None,
+               class_weights=None) -> Path:
     """Save weights + manifest; overwrites a model of the same name.
 
     ``metrics`` are those of the weights saved: the epoch ``best_epoch``
-    (0-based, in ``history``), the one with the lowest ``monitor``."""
+    (0-based, in ``history``), the one with the lowest ``monitor``.
+    ``class_weights`` are the per-Class loss weights it trained with, if any."""
     d = model_dir(ml_dir, name)
     d.mkdir(parents=True, exist_ok=True)
     model.save_weights(d / WEIGHTS)
@@ -101,6 +103,8 @@ def save_model(model, ml_dir: str | Path, name: str, *, spec: ModelSpec,
         "history": {k: [float(v) for v in vals] for k, vals in (history or {}).items()},
         "surveys": list(surveys or []),
     }
+    if class_weights is not None:
+        manifest["class_weights"] = [float(w) for w in class_weights]
     if best_epoch is not None:
         manifest["best_epoch"] = int(best_epoch)
         manifest["monitor"] = monitor or "loss"
@@ -124,7 +128,7 @@ def load_model(ml_dir: str | Path, name: str):
     manifest = json.loads((d / MANIFEST).read_text(encoding="utf-8"))
     from cloudlabeller.ml.unet import build_model   # lazy: imports TensorFlow
 
-    spec = ModelSpec.from_dict(manifest.get("spec"))
+    spec = ModelSpec.from_manifest(manifest.get("spec"))
     width, height = manifest["input_size"]
     model = build_model(manifest["n_classes"], width, height,
                         in_channels=manifest.get("in_channels", 3),

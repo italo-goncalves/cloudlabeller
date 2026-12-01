@@ -585,7 +585,7 @@ def test_predictions_only_fill_the_gaps_better_labels_leave(pipe, tmp_path):
     pipe.call("project.open", {"root": str(root)})
     overlay = _cloud_labels_b(pipe, root)            # a.png user, b.png auto
     plan = pipe.call("jobs.plan", {"kind": "predict", "options": {"model": "m1"}})
-    assert plan["args"] == [str(root), "--model", "m1"]
+    assert plan["args"] == [str(root), "--model", "m1", "--flip"]
     before = {i["name"]: i["uncertainty"]
               for i in pipe.call("project.state")["surveys"][0]["images"]}
 
@@ -897,7 +897,7 @@ def test_plan_says_how_to_run_and_finish_applies(pipe, tmp_path):
     plan = pipe.call("jobs.plan", {"kind": "predict", "options": {"model": "m1"}})
     assert plan["kind"] == "predict" and plan["group"] == "ml" and plan["gpu"] is True
     assert plan["module"] == "cloudlabeller.ml.predict_cli"
-    assert plan["args"] == [str(root), "--model", "m1"]
+    assert plan["args"] == [str(root), "--model", "m1", "--flip"]
     assert plan["log"].endswith("predict.log") and plan["stop_file"] is None
     assert pipe.call("jobs.list") == {"jobs": [plan]}
 
@@ -1185,3 +1185,22 @@ def test_a_model_on_normals_needs_a_dense_cloud(pipe, tmp_path):
     (d / "model.weights.h5").write_bytes(b"")
     plan = pipe.call("jobs.plan", {"kind": "predict", "options": {"model": "nm"}})
     pipe.call("jobs.finish", {"plan": plan["plan"], "exit": None})
+
+
+def test_training_warps_and_prediction_flips_unless_told_not_to(pipe, tmp_path):
+    """On Lomito, zooming and rotating the training Tiles raised recall on
+    every split, and averaging with the mirrored prediction helped every
+    model a little (docs/research/augmentation.md): both are on by default."""
+    root = make_project(tmp_path / "p.clproj")
+    _fake_model(root)
+    pipe.call("project.open", {"root": str(root)})
+
+    def args(kind, options):
+        plan = pipe.call("jobs.plan", {"kind": kind, "options": options})
+        pipe.call("jobs.finish", {"plan": plan["plan"], "exit": 1, "results": {}})
+        return plan["args"]
+
+    assert "--warp" in args("train", {"resume": True})
+    assert "--warp" not in args("train", {"resume": True, "warp": False})
+    assert "--flip" in args("predict", {"model": "m1"})
+    assert "--flip" not in args("predict", {"model": "m1", "flip": False})

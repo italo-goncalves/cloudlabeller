@@ -234,15 +234,22 @@ carrier.
    `SlicedSegmentationProject` (same author, GPL-3.0).
 4. `tile_dataset.py` — the input pipeline (`tf.data`): each epoch the Tiles
    are fed in a new order, mirrored, slid and gamma-shifted (`unet_tools`'
-   augmentation) and batched inside the pipeline, so memory holds the Tiles
-   once plus a few batches, however many augmentation rolls.
-5. `unet.py` — the user's architecture (LOCKED) and `build_model`.
+   augmentation), zoomed and rotated (`warp`, on by default) and batched
+   inside the pipeline, so memory holds the Tiles once plus a few batches,
+   however many augmentation rolls. Every random draw comes from the
+   dataset's seed (`docs/research/augmentation.md`).
+5. `unet.py` — the user's architecture (LOCKED) and `build_model`;
+   `losses.py` — the losses `ModelSpec.loss` names (cross-entropy, focal,
+   Dice, cross-entropy + Dice), all skipping unlabelled pixels, with
+   inverse-frequency Class weights when `balance_classes`
+   (`docs/research/loss-functions.md`).
 6. `trainer.py` / `inference.py` — the training loop and predicting a photo
    Tile by Tile. Training is asked for in steps (batches), run as whole
    epochs rounded up; it keeps the weights of the epoch with the lowest
    validation loss and stops early after a patience of epochs without a
    better one. Predictions go to each Survey's `predictions/` as `.npz`
-   (classes and Uncertainty at the photo's size over the shrink factor).
+   (classes and Uncertainty at the photo's size over the shrink factor);
+   by default each Tile's prediction is averaged with its mirror image's.
    The Tiles' overlap is a whole number of network pixels, so a photo is
    shrunk once and cut at the network's size; Predict prepares the next
    photos on two threads while the GPU works, and keeps each photo's normal
@@ -317,6 +324,7 @@ import existing cameras+cloud (Metashape/COLMAP export) → label & transfer.
 | `ml/model_spec.py`, `ml/tiles.py` | the Tile settings; cutting, blending, Uncertainty |
 | `ml/tile_dataset.py` | the `tf.data` training pipeline: augmentation and batches on the fly |
 | `ml/unet.py` | the user's U-Net (LOCKED) and `build_model` |
+| `ml/losses.py` | the training losses, all skipping unlabelled pixels |
 | `ml/trainer.py` | the training loop |
 | `ml/inference.py` | predicting a photo Tile by Tile, predict-all |
 | `engine/` | the Engine: JSON-RPC methods, Job plans and results ([docs/engine.md](docs/engine.md)) |

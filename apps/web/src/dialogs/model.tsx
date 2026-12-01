@@ -175,6 +175,33 @@ export function ModelSpecDialog() {
               />
             )}
           </Field>
+          <Field
+            label="Loss"
+            inline
+            hint="Every loss skips unlabelled pixels. Dice counts each Class the same, however few its pixels."
+          >
+            {(id) => (
+              <select
+                id={id}
+                className="h-control rounded-md border border-border bg-surface-0 px-2"
+                value={spec.loss ?? "cross_entropy"}
+                onChange={(e) => set({ loss: e.target.value as (typeof LOSSES)[number][0] })}
+              >
+                {LOSSES.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
+          <Check
+            checked={Boolean(spec.balance_classes) && spec.loss !== "dice"}
+            disabled={spec.loss === "dice"}
+            onChange={(balance_classes) => set({ balance_classes })}
+          >
+            Balance the Classes (weight rare ones up in the cross-entropy)
+          </Check>
           <Check checked={Boolean(spec.normals)} onChange={(normals) => set({ normals })}>
             Also learn from the cloud's normals{" "}
             <span className="rounded bg-surface-2 px-1 text-fg-muted">experimental</span>
@@ -200,6 +227,13 @@ export function ModelSpecDialog() {
     </Dialog>
   );
 }
+
+const LOSSES: [NonNullable<api.ModelSpec["loss"]>, string][] = [
+  ["cross_entropy", "Cross-entropy"],
+  ["focal", "Focal"],
+  ["dice", "Dice"],
+  ["cross_entropy_dice", "Cross-entropy + Dice"],
+];
 
 const fact = (m: api.ModelManifest | undefined, k: string) =>
   m && m[k] !== undefined ? String(m[k]) : "—";
@@ -245,6 +279,7 @@ export function TrainDialog() {
   const [batch, setBatch] = useState(2);
   const [val, setVal] = useState(0.2);
   const [rolls, setRolls] = useState(5);
+  const [warp, setWarp] = useState(true);
   const [includeAuto, setIncludeAuto] = useState(false);
   const [byUncertainty, setByUncertainty] = useState(false);
   const all = app.state.project?.surveys.map((s) => s.id) ?? [];
@@ -282,6 +317,7 @@ export function TrainDialog() {
         batch_size: batch,
         val_fraction: val,
         augment_rolls: rolls,
+        warp,
         include_auto: includeAuto,
         weight_by_uncertainty: includeAuto && byUncertainty,
         resume: Boolean(saved) && resume,
@@ -391,6 +427,9 @@ export function TrainDialog() {
       <Field label="Augmentation rolls" inline>
         {(id) => <NumberInput id={id} min={0} max={20} value={rolls} onChange={setRolls} />}
       </Field>
+      <Check checked={warp} onChange={setWarp}>
+        Zoom and rotate the Tiles too, as the camera's distance and angle vary
+      </Check>
       <Check checked={includeAuto} onChange={setIncludeAuto} disabled={auto === 0}>
         Include {auto} photos labelled from the cloud, at half weight
       </Check>
@@ -430,6 +469,7 @@ export function PredictDialog() {
   const [chosen, setChosen] = useState<string | null>(null);
   const all = app.state.project?.surveys.map((s) => s.id) ?? [];
   const [surveys, setSurveys] = useState<string[]>(all);
+  const [flip, setFlip] = useState(true);
   const load = useCallback(() => {
     api
       .models()
@@ -462,7 +502,7 @@ export function PredictDialog() {
   };
   const run = (name: string) => {
     close();
-    const options = { model: name, ...(surveys.length < all.length ? { surveys } : {}) };
+    const options = { model: name, flip, ...(surveys.length < all.length ? { surveys } : {}) };
     void job(app, "predict", options, `Predicting with "${name}"`).then((o) => {
       if (o.ok) {
         const predicted = (o.result as { predicted?: unknown[] })?.predicted ?? [];
@@ -501,6 +541,9 @@ export function PredictDialog() {
         leave, and nothing trains on them.
       </p>
       <SurveyPicker value={surveys} onChange={setSurveys} />
+      <Check checked={flip} onChange={setFlip}>
+        Also predict each photo mirrored and average the two (twice as long, a little better)
+      </Check>
       {manifests === null ? (
         <p className="text-fg-muted">Reading the models…</p>
       ) : manifests.length === 0 ? (

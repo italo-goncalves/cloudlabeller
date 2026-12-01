@@ -82,6 +82,9 @@ def train(
     batch_size: int = 2,
     augment_rolls: int = 5,
     patience: int = 0,
+    seed: int | None = None,
+    colour: bool = False,
+    warp_tiles: bool = False,
     progress: ProgressFn = lambda f, m: None,
     should_stop: StopFn = lambda: False,
     **hyperparams,
@@ -94,13 +97,16 @@ def train(
 
     The Tiles go through ``tile_dataset.make_dataset``: with ``augment_rolls``
     > 0 each Tile gives ``2 * augment_rolls`` mirror/slide/gamma windows per
-    epoch, made batch by batch; validation stays unaugmented.
+    epoch, made batch by batch; validation stays unaugmented. ``seed`` fixes
+    the order and the augmentation's draws; ``colour`` and ``warp_tiles``
+    add the experimental augmentations (``tile_dataset.make_dataset``).
     """
     import tensorflow as tf
 
     from cloudlabeller.ml.tile_dataset import make_dataset, n_batches, windows
 
-    data = make_dataset(train_set, batch_size, augment_rolls, shuffle=True)
+    data = make_dataset(train_set, batch_size, augment_rolls, shuffle=True, seed=seed,
+                        colour=colour, warp_tiles=warp_tiles)
     validation = None
     if val_set is not None and val_set.samples:
         validation = make_dataset(val_set, batch_size, 0, shuffle=False)
@@ -114,6 +120,7 @@ def train(
     progress(0.0, f"Training on {n} Tiles of {w}×{h} px"
                   + (f", {windows(augment_rolls)} augmented windows each per epoch"
                      if augment_rolls > 0 else "")
+                  + (", zoomed and rotated" if warp_tiles else "")
                   + (f" (validating on {len(val_set.samples)})" if validation else "")
                   + f": {per_epoch} steps per epoch, {epochs} epochs"
                   + (f" for {steps} steps" if steps is not None else "")

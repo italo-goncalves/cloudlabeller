@@ -259,5 +259,5 @@ class TestSpecBuildModelLink:
             sys.modules.pop("cloudlabeller.ml.unet", None)
 
         bm.assert_called_once_with(
-            7, 512, 512, in_channels=3,
+            7, 512, 512, in_channels=3, loss=mock.ANY,
             channels=32, blocks=5, dropout_prob=0.25, filter_size=3)

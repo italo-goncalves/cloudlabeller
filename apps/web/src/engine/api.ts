@@ -649,6 +649,10 @@ export interface ModelSpec {
   filter_size: number;
   /** Experimental: the dense cloud's normals as three channels beside RGB. */
   normals?: boolean;
+  /** The training loss; every one skips unlabelled pixels. */
+  loss?: "cross_entropy" | "focal" | "dice" | "cross_entropy_dice";
+  /** Weight rare Classes up in the loss' cross-entropy term. */
+  balance_classes?: boolean;
   [k: string]: unknown;
 }
 

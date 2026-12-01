@@ -533,13 +533,17 @@ size the photos call for: the first power of two greater than a quarter of
 the longest photo side in any Survey (null while no size is known). Until
 the settings are first saved, `spec.tile_size` is that size. `spec` is `{tile_size,
 shrink, overlap, min_labelled, channels, blocks, dropout, filter_size,
-normals}`: Tiles of `tile_size` photo pixels on a grid whose neighbours
+normals, loss, balance_classes}`: Tiles of `tile_size` photo pixels on a grid whose neighbours
 share `overlap` of a Tile, shrunk by `shrink` (1, 2, 4 or 8); training
 skips Tiles less than `min_labelled` labelled. `normals` (experimental,
 default false) gives the network the dense cloud's normals in each photo,
 in the camera's frame, as three channels beside RGB: such a model trains
 and predicts only photos with a camera in a Survey whose dense cloud has
-normals.
+normals. `loss` is `cross_entropy`, `focal`, `dice` or `cross_entropy_dice`,
+each skipping unlabelled pixels; `balance_classes` (default true)
+weights its cross-entropy term by inverse Class frequency over the training
+Tiles (Dice is balanced already); a model saved before 0.4.1 has neither
+field and trained unbalanced.
 
 ### `model.set_spec`
 `{spec}` → as `model.spec`.
@@ -695,8 +699,8 @@ kinds marked ‡ work on one Survey and need the option `survey`:
 | `reproject` | reconstruction | no | `epsg`, `orthometric` | `job.no_reconstruction`, `job.reproject.not_georeferenced`, `job.reproject.no_fit` † |
 | `mvs` ‡ | reconstruction | yes | `max_image_size`, `quality` (`standard` or `draft`) | `job.no_reconstruction`, `job.mvs.no_colmap` |
 | `mesh` ‡ | reconstruction | no | `method` (`poisson` or `delaunay`), `depth`, `trim`, `point_weight` | `job.mesh.no_dense`, `job.mesh.no_delaunay` |
-| `train` | ml | yes | `name`, `steps` (batches, default 50000: the epochs are as many as that takes, rounded up), `patience` (stop after this many epochs without a better validation loss, default 10; 0 never stops early), `batch_size`, `val_fraction`, `augment_rolls`, `include_auto` (the photos labelled from the cloud, at half weight, without the pixels that came from predictions), `weight_by_uncertainty` (with `include_auto`: each of those pixels also weighs 1 − its Uncertainty), `resume`, `surveys` (default: every Survey; their photos are pooled, cut into Tiles, and validated on whole hand-drawn photos held out) | `job.train.no_classes`, `job.train.no_images`, `job.train.bad_spec`, `job.train.class_mismatch`, `job.train.legacy_model`, `job.train.no_normals` (`params.surveys`: those without a dense cloud), `survey.not_found` |
-| `predict` | ml | yes | `model`, `surveys` (default: every Survey; every photo is predicted, and the prediction only fills the gaps the user's and the cloud's labels leave, ADR-0006; a photo without labels becomes `ml`; its result is `{predicted: [{survey, name, uncertainty}]}`, `uncertainty` the mean) | `job.predict.no_model`, `job.predict.class_mismatch`, `job.predict.nothing`, `job.predict.legacy_model`, `job.predict.no_normals`, `survey.not_found` |
+| `train` | ml | yes | `name`, `steps` (batches, default 50000: the epochs are as many as that takes, rounded up), `patience` (stop after this many epochs without a better validation loss, default 10; 0 never stops early), `batch_size`, `val_fraction`, `augment_rolls`, `warp` (also zoom each training Tile by 0.74–1.35× and rotate it by up to ±15°, default true), `include_auto` (the photos labelled from the cloud, at half weight, without the pixels that came from predictions), `weight_by_uncertainty` (with `include_auto`: each of those pixels also weighs 1 − its Uncertainty), `resume`, `surveys` (default: every Survey; their photos are pooled, cut into Tiles, and validated on whole hand-drawn photos held out) | `job.train.no_classes`, `job.train.no_images`, `job.train.bad_spec`, `job.train.class_mismatch`, `job.train.legacy_model`, `job.train.no_normals` (`params.surveys`: those without a dense cloud), `survey.not_found` |
+| `predict` | ml | yes | `model`, `flip` (average each Tile's prediction with its mirror image's: twice the time, default true), `surveys` (default: every Survey; every photo is predicted, and the prediction only fills the gaps the user's and the cloud's labels leave, ADR-0006; a photo without labels becomes `ml`; its result is `{predicted: [{survey, name, uncertainty}]}`, `uncertainty` the mean) | `job.predict.no_model`, `job.predict.class_mismatch`, `job.predict.nothing`, `job.predict.legacy_model`, `job.predict.no_normals`, `survey.not_found` |
 | `geoid` | download | no | `epsg` | |
 | `colmap` | download | no | `variant` (`cuda` or `cpu`) | `job.colmap.unsupported` |
 

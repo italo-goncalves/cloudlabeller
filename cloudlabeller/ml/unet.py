@@ -189,32 +189,50 @@ class LabelledAccuracy(tf.keras.metrics.Metric):
         self.total.assign(0.0)
 
 
-def build_model(n_classes: int, image_width: int, image_height: int,
-                in_channels: int = 3, **kwargs):
-    """Build and compile the U-Net. Extra ``kwargs`` (channels, blocks,
-    dropout_prob, filter_size, …) flow straight into ``u_net``."""
-    # Keras is channels-last: Conv2D input is (height, width, channels).
-    net_input = tf.keras.layers.Input([image_height, image_width, in_channels])
-    # u_net returns the output *layer*; wrap input/output into a Model.
-    output = u_net(net_input, n_classes, end_activation='softmax', **kwargs)
-    model = tf.keras.Model(net_input, output)
+def compile_model(model, loss=None):
+    """Compile ``model`` for training with ``loss`` (an ``ml.losses`` loss;
+    by default cross-entropy skipping unlabelled pixels)."""
     model.compile(
             optimizer=tf.keras.optimizers.Adam(1e-4),
             # SparseCategoricalCrossentropy(ignore_class=-1) skips unlabelled
             # pixels (label -1), matching the project's UNLABELLED_ID convention.
-            loss=tf.keras.losses.SparseCategoricalCrossentropy(ignore_class=-1),
+            loss=loss if loss is not None
+            else tf.keras.losses.SparseCategoricalCrossentropy(ignore_class=-1),
             metrics=[LabelledAccuracy()]
     )
     return model
 
 
-def build_model_from_spec(spec, n_classes: int, in_channels: int = 3):
+def build_model(n_classes: int, image_width: int, image_height: int,
+                in_channels: int = 3, loss=None, **kwargs):
+    """Build and compile the U-Net (:func:`compile_model`). Extra ``kwargs``
+    (channels, blocks, dropout_prob, filter_size, …) flow straight into
+    ``u_net``."""
+    # Keras is channels-last: Conv2D input is (height, width, channels).
+    net_input = tf.keras.layers.Input([image_height, image_width, in_channels])
+    # u_net returns the output *layer*; wrap input/output into a Model.
+    output = u_net(net_input, n_classes, end_activation='softmax', **kwargs)
+    return compile_model(tf.keras.Model(net_input, output), loss)
+
+
+def build_model_from_spec(spec, n_classes: int, in_channels: int = 3, class_weights=None):
     """Build the U-Net from a :class:`~cloudlabeller.ml.model_spec.ModelSpec`
     (the Model Settings dialog): it takes square Tiles of ``spec.net_size``
-    and its architecture from ``spec.unet_kwargs()``. This is the single
+    its architecture from ``spec.unet_kwargs()`` and its loss from
+    ``spec.loss``, with ``class_weights`` (K,) when ``spec.balance_classes``.
+    This is the single
     seam between the dialog's values and ``build_model``."""
     n = spec.net_size
-    return build_model(n_classes, n, n, in_channels=in_channels, **spec.unet_kwargs())
+    return build_model(n_classes, n, n, in_channels=in_channels,
+                       loss=loss_from_spec(spec, class_weights), **spec.unet_kwargs())
+
+
+def loss_from_spec(spec, class_weights=None):
+    """``spec.loss``, its cross-entropy weighted by ``class_weights`` when
+    ``spec.balance_classes``."""
+    from cloudlabeller.ml.losses import make_loss
+
+    return make_loss(spec.loss, class_weights if spec.balance_classes else None)
 
 def load_model(weights_path: str, n_classes: int, image_width: int,
                image_height: int, in_channels: int = 3, **kwargs):

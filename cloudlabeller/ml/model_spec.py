@@ -35,6 +35,14 @@ photo in the camera's frame (``transfer.normal_map``), as three channels
 beside RGB: on FIDA it halved the errors on hand-painted photos
 (``docs/research/normals-as-features.md``). Such a model trains and
 predicts only photos of Surveys with a dense Reconstruction.
+
+``loss`` names the training loss (``ml.losses.LOSSES``), and
+``balance_classes`` weights its cross-entropy term by inverse Class
+frequency, counted on the training Tiles (``ml.losses.class_weights``). New
+models balance by default: on Lomito it recovered the rare Classes plain
+cross-entropy missed (``docs/research/loss-functions.md``). A saved model's
+spec is read with :meth:`ModelSpec.from_manifest`, so one trained before
+the option existed keeps the plain cross-entropy it trained with.
 """
 
 from __future__ import annotations
@@ -57,6 +65,8 @@ class ModelSpec:
     dropout: float = 0.1        # dropout fraction
     filter_size: int = 5        # convolution kernel size
     normals: bool = False       # experimental: the dense cloud's normals as 3 more channels
+    loss: str = "cross_entropy"  # one of ml.losses.LOSSES
+    balance_classes: bool = True  # weight rare Classes up in the cross-entropy term
 
     @property
     def net_size(self) -> int:
@@ -75,6 +85,10 @@ class ModelSpec:
 
     def validate(self) -> str | None:
         """A message when these settings can't build a network, else None."""
+        from cloudlabeller.ml.losses import LOSSES
+
+        if self.loss not in LOSSES:
+            return f"The loss must be one of {', '.join(LOSSES)}."
         if self.shrink not in SHRINKS:
             return f"The shrink factor must be one of {', '.join(map(str, SHRINKS))}."
         if self.tile_size < 32 or self.tile_size % self.shrink:
@@ -107,6 +121,14 @@ class ModelSpec:
         data = data or {}
         known = {f.name for f in fields(cls)}
         return cls(**{k: v for k, v in data.items() if k in known})
+
+    @classmethod
+    def from_manifest(cls, data: dict | None) -> "ModelSpec":
+        """A saved model's spec. Models saved before the losses (0.4.1)
+        trained on plain cross-entropy, which their spec doesn't say."""
+        data = dict(data or {})
+        data.setdefault("balance_classes", False)
+        return cls.from_dict(data)
 
 
 def default_tile_size(width: int, height: int) -> int:

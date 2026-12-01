@@ -155,3 +155,52 @@ def test_per_pixel_weights_ride_with_the_mask():
                 np.testing.assert_allclose(wk, 1.0)
                 seen.add("b")
     assert seen == {"a", "b"}
+
+
+def test_a_seeded_dataset_augments_the_same_way_every_time():
+    """The experiments compare augmentations on paired, reproducible runs:
+    every random draw comes from the seed, whatever the pipeline's threads do."""
+    from cloudlabeller.ml.tile_dataset import make_dataset
+
+    def epoch(seed):
+        ds = make_dataset(_tiles(6), batch_size=2, augment_rolls=2, shuffle=True, seed=seed,
+                          colour=True, warp_tiles=True)
+        return [(x, y) for x, y, _ in ds.as_numpy_iterator()]
+
+    first, again, other = epoch(7), epoch(7), epoch(8)
+    for (x1, y1), (x2, y2) in zip(first, again):
+        np.testing.assert_array_equal(x1, x2)
+        np.testing.assert_array_equal(y1, y2)
+    assert not all(np.array_equal(a[0], b[0]) for a, b in zip(first, other))
+
+
+def test_warp_moves_labels_and_weights_together_and_never_invents_labels():
+    import tensorflow as tf
+
+    from cloudlabeller.ml.tile_dataset import warp
+
+    mask = np.arange(32 * 32, dtype=np.int32).reshape(32, 32) % 5        # Classes 0..4
+    weights = (mask.astype(np.float32) + 1) / 10
+    image = np.repeat(mask[..., None].astype(np.float32) / 4, 3, axis=-1)
+    for k in range(5):
+        seed = tf.constant([k, 11], tf.int64)
+        x, y, w = (t.numpy() for t in warp(tf.constant(image), tf.constant(mask),
+                                            tf.constant(weights), seed))
+        assert set(np.unique(y)) <= {-1, 0, 1, 2, 3, 4}
+        lab = y >= 0
+        np.testing.assert_allclose(w[lab], (y[lab] + 1) / 10, rtol=1e-6)
+        assert (w[~lab] == 0).all()
+        assert x.shape == image.shape and 0 <= x.min() and x.max() <= 1
+
+
+def test_colour_jitter_changes_rgb_only_and_stays_in_range():
+    import tensorflow as tf
+
+    from cloudlabeller.ml.tile_dataset import jitter_colour
+
+    rng = np.random.default_rng(2)
+    x = rng.random((8, 8, 6)).astype(np.float32)        # RGB + a normal map
+    out = jitter_colour(tf.constant(x), tf.constant([1, 2], tf.int64)).numpy()
+    assert 0 <= out.min() and out.max() <= 1
+    np.testing.assert_array_equal(out[..., 3:], x[..., 3:])
+    assert not np.allclose(out[..., :3], x[..., :3])

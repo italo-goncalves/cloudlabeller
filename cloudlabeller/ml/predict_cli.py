@@ -52,6 +52,8 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(prog="predict_cli")
     p.add_argument("project_root")
     p.add_argument("--model", required=True, help="saved model name (ml/models/<name>)")
+    p.add_argument("--flip", action="store_true",
+                   help="average each Tile's prediction with its mirror image's")
     p.add_argument("--surveys", default=None,
                    help="comma-separated Survey ids to predict (default: every one)")
     return p.parse_args(argv[1:])
@@ -84,7 +86,7 @@ def main(argv: list[str]) -> int:
         log.error("model %r was trained on whole photos (before Tiles): retrain it",
                   manifest["name"])
         return 2
-    spec = ModelSpec.from_dict(manifest.get("spec"))
+    spec = ModelSpec.from_manifest(manifest.get("spec"))
     n_classes = len(proj.schema.classes)
     wanted = [s for s in (args.surveys or "").split(",") if s] or list(proj.surveys)
     if manifest["n_classes"] != len(proj.schema.classes):
@@ -129,7 +131,7 @@ def main(argv: list[str]) -> int:
             model, names,
             lambda n, rec=records, sv=survey: load_small_input(sv, n, rec[n], spec.normals,
                                                                int(spec.shrink)),
-            survey.predictions_dir, spec, n_classes, manifest["name"],
+            survey.predictions_dir, spec, n_classes, manifest["name"], flip=args.flip,
             progress=lambda f, m="", s0=start, sh=share:
                 progress(0.05 + 0.95 * (s0 / total + sh * f), m))
         predicted += [{"survey": survey.id, "name": n, "uncertainty": written[n]}

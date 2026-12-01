@@ -34,6 +34,12 @@ wide as the Tile slides across it (``2 * rolls`` positions, ``width / rolls``
 pixels apart), and the image (not the mask) gets a random gamma,
 ``exp(U(-0.4, 0.4))``, per window.
 
+Two more augmentations can be switched on (experimental): ``colour``
+jitters each sample's brightness, contrast and saturation
+(:func:`jitter_colour`), and ``warp_tiles`` zooms and rotates it
+(:func:`warp`). Every random draw is seeded from the generator, so a
+seeded dataset augments the same way however the pipeline is scheduled.
+
 TensorFlow is imported inside the functions, so the module imports without it.
 """
 
@@ -45,6 +51,16 @@ from cloudlabeller.ml.dataset_builder import TrainingSet
 
 #: The gamma of an augmented window is exp(U(-GAMMA_LOG, GAMMA_LOG)).
 GAMMA_LOG = 0.4
+#: Colour jitter: brightness + U(-BRIGHTNESS, BRIGHTNESS); contrast and
+#: saturation times exp(U(-x_LOG, x_LOG)), about 0.74 to 1.35. No hue
+#: shift: a rock's hue is often what tells its Class.
+BRIGHTNESS = 0.1
+CONTRAST_LOG = 0.3
+SATURATION_LOG = 0.3
+#: Warp: zoom exp(U(-ZOOM_LOG, ZOOM_LOG)), about 0.74 to 1.35 (the camera's
+#: distance to the face varies), and rotation U(-ROTATE, ROTATE) degrees.
+ZOOM_LOG = 0.3
+ROTATE = 15.0
 
 
 def windows(augment_rolls: int) -> int:
@@ -93,8 +109,57 @@ def augment(image, mask, window, rolls: int, log_gamma, weights=None):
     return x, y, tf.roll(strip_w, shift, axis=1)[:, :width]
 
 
+def jitter_colour(x, seed):
+    """``x`` (H, W, C) float32 in [0, 1] with its RGB's brightness, contrast
+    and saturation jittered (stateless, from ``seed`` (2,)); channels past
+    RGB are left alone."""
+    import tensorflow as tf
+
+    u = tf.random.stateless_uniform((3,), seed, -1.0, 1.0)
+    rgb = x[..., :3] + BRIGHTNESS * u[0]
+    mean = tf.reduce_mean(rgb, axis=[0, 1, 2], keepdims=True)
+    rgb = mean + (rgb - mean) * tf.exp(CONTRAST_LOG * u[1])
+    grey = tf.reduce_mean(rgb, axis=-1, keepdims=True)
+    rgb = grey + (rgb - grey) * tf.exp(SATURATION_LOG * u[2])
+    return tf.concat([tf.clip_by_value(rgb, 0.0, 1.0), x[..., 3:]], axis=-1)
+
+
+def warp(x, y, weights, seed, rotate: bool = True):
+    """``x`` (H, W, C), ``y`` (H, W) and ``weights`` (H, W) or None, zoomed
+    and rotated about the Tile's centre (stateless, from ``seed`` (2,)).
+    The image is reflected past its edges; the mask is -1 (unlabelled) and
+    the weights 0 there. With ``rotate`` False it only zooms (normal maps:
+    rotating the picture would turn their x/y components too)."""
+    import math
+
+    import tensorflow as tf
+
+    u = tf.random.stateless_uniform((2,), seed, -1.0, 1.0)
+    zoom = tf.exp(ZOOM_LOG * u[0])
+    angle = (ROTATE * math.pi / 180.0) * u[1] if rotate else tf.constant(0.0)
+    h, w = tf.shape(x)[0], tf.shape(x)[1]
+    cx, cy = (tf.cast(w, tf.float32) - 1) / 2, (tf.cast(h, tf.float32) - 1) / 2
+    # the transform maps each output pixel to where it samples the input
+    c, s = tf.cos(angle) / zoom, tf.sin(angle) / zoom
+    transform = tf.stack([c, -s, cx - c * cx + s * cy,
+                          s, c, cy - s * cx - c * cy, 0.0, 0.0])[None]
+
+    def apply(image, interpolation, fill_mode, fill):
+        return tf.raw_ops.ImageProjectiveTransformV3(
+            images=image[None], transforms=transform, output_shape=tf.stack([h, w]),
+            fill_value=fill, interpolation=interpolation, fill_mode=fill_mode)[0]
+
+    x = apply(x, "BILINEAR", "REFLECT", 0.0)
+    y = tf.cast(apply(tf.cast(y, tf.float32)[..., None], "NEAREST", "CONSTANT", -1.0)[..., 0],
+                tf.int32)
+    if weights is None:
+        return x, y
+    return x, y, apply(weights[..., None], "NEAREST", "CONSTANT", 0.0)[..., 0]
+
+
 def make_dataset(ts: TrainingSet, batch_size: int, augment_rolls: int = 0, *,
-                 shuffle: bool = True, seed: int | None = None):
+                 shuffle: bool = True, seed: int | None = None,
+                 colour: bool = False, warp_tiles: bool = False):
     """``ts`` as a ``tf.data.Dataset`` of ``(x, y, w)`` batches: x (B, H, W, C)
     float32 in [0, 1], y (B, H, W) int32 (-1 unlabelled, ignored by the loss),
     w (B, 1, 1) float32 per-sample weights, or (B, H, W) per-pixel ones when
@@ -106,7 +171,8 @@ def make_dataset(ts: TrainingSet, batch_size: int, augment_rolls: int = 0, *,
 
     With ``augment_rolls`` > 0 every Tile gives ``2 * augment_rolls`` windows
     per epoch; otherwise it is passed as is. ``shuffle`` draws a new order
-    each epoch."""
+    each epoch. ``colour`` and ``warp_tiles`` add :func:`jitter_colour` and
+    :func:`warp` to every training sample (experimental)."""
     import tensorflow as tf
 
     samples = ts.samples
@@ -124,11 +190,12 @@ def make_dataset(ts: TrainingSet, batch_size: int, augment_rolls: int = 0, *,
         for k in order:
             i, r = divmod(int(k), per)
             s = samples[i]
+            draw = rng.integers(0, 2**31 - 1, 2, dtype=np.int64)  # this sample's random seed
             if per_pixel:
                 pw = s.pixel_weights if s.pixel_weights is not None else ones
-                yield s.image, s.mask, np.float32(s.weight), np.int32(r), pw
+                yield s.image, s.mask, np.float32(s.weight), np.int32(r), draw, pw
             else:
-                yield s.image, s.mask, np.float32(s.weight), np.int32(r)
+                yield s.image, s.mask, np.float32(s.weight), np.int32(r), draw
 
     image_dtype = tf.as_dtype(samples[0].image.dtype)
     mask_dtype = tf.as_dtype(samples[0].mask.dtype)
@@ -137,21 +204,30 @@ def make_dataset(ts: TrainingSet, batch_size: int, augment_rolls: int = 0, *,
         tf.TensorSpec((h, w), mask_dtype),
         tf.TensorSpec((), tf.float32),
         tf.TensorSpec((), tf.int32),
+        tf.TensorSpec((2,), tf.int64),
     ) + ((tf.TensorSpec((h, w), tf.uint8),) if per_pixel else ()))
 
     def to_float(image):
         x = tf.cast(image, tf.float32)
         return x / 255.0 if image_dtype == tf.uint8 else x
 
-    def prepare(image, mask, weight, window, pixel_weights=None):
+    def prepare(image, mask, weight, window, draw, pixel_weights=None):
         x, y = to_float(image), tf.cast(mask, tf.int32)
         pw = None if pixel_weights is None else tf.cast(pixel_weights, tf.float32) / 255.0
+        seeds = tf.random.experimental.stateless_split(draw, 3)
         if augment_rolls > 0:
-            log_gamma = tf.random.uniform((), -GAMMA_LOG, GAMMA_LOG)
+            log_gamma = tf.random.stateless_uniform((), seeds[0], -GAMMA_LOG, GAMMA_LOG)
             if pw is None:
                 x, y = augment(x, y, window, augment_rolls, log_gamma)
             else:
                 x, y, pw = augment(x, y, window, augment_rolls, log_gamma, pw)
+        if warp_tiles:
+            if pw is None:
+                x, y = warp(x, y, None, seeds[1], rotate=c <= 3)
+            else:
+                x, y, pw = warp(x, y, pw, seeds[1], rotate=c <= 3)
+        if colour:
+            x = jitter_colour(x, seeds[2])
         if pw is None:
             return x, y, tf.reshape(weight, (1, 1))
         return x, y, pw * weight

@@ -562,6 +562,8 @@ def _prepare_train(engine, project, options):
             "--val-fraction", str(float(_opt(options, "val_fraction", (int, float), 0.2))),
             "--augment-rolls", str(_opt(options, "augment_rolls", int, 5)),
             "--stop-file", str(stop_file)]
+    if _opt(options, "warp", bool, True):
+        args.append("--warp")
     if _opt(options, "include_auto", bool, False):
         args.append("--include-auto")
         if _opt(options, "weight_by_uncertainty", bool, False):
@@ -609,6 +611,8 @@ def _prepare_predict(engine, project, options):
         raise Problem("job.predict.nothing", "These Surveys have no photos.")
     project.save_manifest()                        # the child reads statuses from disk
     args = [str(project.root), "--model", model]
+    if _opt(options, "flip", bool, True):
+        args.append("--flip")
     if surveys != list(project.surveys):
         args += ["--surveys", ",".join(surveys)]
     return Plan(args, project.ml_dir / "predict.log", gpu=True)
