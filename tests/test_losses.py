@@ -188,7 +188,7 @@ def test_a_model_trains_with_each_loss_and_per_pixel_weights(loss):
         samples.append(Sample(f"t{i}", rng.integers(0, 256, (32, 32, 3)).astype(np.uint8),
                               mask, 1.0, pixel_weights=weights))
     spec = ModelSpec(tile_size=32, shrink=1, channels=4, blocks=2, loss=loss,
-                     balance_classes=True)
+                     balance_classes=True, encoder="unet")
     model = build_model_from_spec(spec, 3, class_weights=np.array([0.5, 1.0, 2.0]))
     _, history, _ = trainer.train(model, TrainingSet(samples), TrainingSet(samples[:2]),
                                   epochs=1, batch_size=2, augment_rolls=1)

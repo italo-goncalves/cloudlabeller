@@ -653,8 +653,15 @@ export interface ModelSpec {
   loss?: "cross_entropy" | "focal" | "dice" | "cross_entropy_dice";
   /** Weight rare Classes up in the loss' cross-entropy term. */
   balance_classes?: boolean;
+  /** What reads the Tile: the U-Net's own, or a pretrained ImageNet network. */
+  encoder?: Encoder;
   [k: string]: unknown;
 }
+
+export type Encoder = "unet" | "efficientnetb0" | "mobilenetv2";
+
+/** `ModelSpec.pretrained`: the Engine's default encoder is EfficientNetB0. */
+export const isPretrained = (spec: ModelSpec) => (spec.encoder ?? "efficientnetb0") !== "unet";
 
 export const modelSpec = () =>
   engineCall<{

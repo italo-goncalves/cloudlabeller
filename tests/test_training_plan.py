@@ -73,7 +73,10 @@ def test_without_patience_training_runs_on_and_a_nan_is_never_best():
 ])
 def test_the_default_tile_is_the_first_power_of_two_above_a_quarter_photo(w, h, tile):
     assert default_tile_size(w, h) == tile == default_tile_size(h, w)
-    assert ModelSpec(tile_size=tile).validate() is None
+    assert ModelSpec(tile_size=tile, encoder="unet").validate() is None
+    # A pretrained encoder needs 32 px after the shrink: photos of a few
+    # hundred pixels and up.
+    assert (ModelSpec(tile_size=tile).validate() is None) == (tile >= 64)
 
 
 def test_a_project_without_model_settings_takes_the_tile_its_photos_call_for(tmp_path):

@@ -189,11 +189,12 @@ class LabelledAccuracy(tf.keras.metrics.Metric):
         self.total.assign(0.0)
 
 
-def compile_model(model, loss=None):
+def compile_model(model, loss=None, learning_rate: float = 1e-4):
     """Compile ``model`` for training with ``loss`` (an ``ml.losses`` loss;
-    by default cross-entropy skipping unlabelled pixels)."""
+    by default cross-entropy skipping unlabelled pixels) and Adam at
+    ``learning_rate``."""
     model.compile(
-            optimizer=tf.keras.optimizers.Adam(1e-4),
+            optimizer=tf.keras.optimizers.Adam(learning_rate),
             # SparseCategoricalCrossentropy(ignore_class=-1) skips unlabelled
             # pixels (label -1), matching the project's UNLABELLED_ID convention.
             loss=loss if loss is not None
@@ -215,14 +216,26 @@ def build_model(n_classes: int, image_width: int, image_height: int,
     return compile_model(tf.keras.Model(net_input, output), loss)
 
 
-def build_model_from_spec(spec, n_classes: int, in_channels: int = 3, class_weights=None):
+def build_model_from_spec(spec, n_classes: int, in_channels: int = 3, class_weights=None,
+                          pretrained: bool = True):
     """Build the U-Net from a :class:`~cloudlabeller.ml.model_spec.ModelSpec`
     (the Model Settings dialog): it takes square Tiles of ``spec.net_size``
     its architecture from ``spec.unet_kwargs()`` and its loss from
     ``spec.loss``, with ``class_weights`` (K,) when ``spec.balance_classes``.
     This is the single
-    seam between the dialog's values and ``build_model``."""
+    seam between the dialog's values and ``build_model``.
+
+    With a pretrained ``spec.encoder`` it is ``ml.encoders.build_encoder_unet``,
+    its ImageNet weights downloaded once (``pretrained``) or left random for a
+    saved model's weights to be loaded over them."""
     n = spec.net_size
+    if spec.pretrained:
+        from cloudlabeller.ml.encoders import build_encoder_unet
+
+        model = build_encoder_unet(spec.encoder, n_classes, n, channels=spec.channels,
+                                   dropout=spec.dropout, filter_size=spec.filter_size,
+                                   weights="imagenet" if pretrained else None)
+        return compile_model(model, loss_from_spec(spec, class_weights))
     return build_model(n_classes, n, n, in_channels=in_channels,
                        loss=loss_from_spec(spec, class_weights), **spec.unet_kwargs())
 

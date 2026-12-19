@@ -5,7 +5,7 @@
 // and the Tile size box stepping in powers of two. The Engine still checks
 // the settings when they are saved (`ModelSpec.validate`); this mirrors it.
 
-import type { ModelSpec } from "../engine/api";
+import { isPretrained, type ModelSpec } from "../engine/api";
 
 /** The side the network sees (the Tile shrunk), or why these settings can't build it. */
 export function networkSize(spec: ModelSpec): { size: number | null; problem: string | null } {
@@ -20,6 +20,20 @@ export function networkSize(spec: ModelSpec): { size: number | null; problem: st
   const size = Math.floor(tile / shrink);
   if (!(overlap >= 0 && overlap < 0.5))
     return { size, problem: "The overlap must be at least 0 and less than half a Tile." };
+  if (isPretrained(spec)) {
+    if (spec.normals)
+      return {
+        size,
+        problem:
+          "A pretrained encoder reads RGB only: turn off the normals, or choose the U-Net encoder.",
+      };
+    if (size % 32)
+      return {
+        size,
+        problem: `The network sees ${size} × ${size} px, which a pretrained encoder can't halve five times evenly: it must be a multiple of 32. Change the Tile size or the shrink factor.`,
+      };
+    return { size, problem: null };
+  }
   const step = 2 ** Math.floor(blocks);
   if (size % step)
     return {

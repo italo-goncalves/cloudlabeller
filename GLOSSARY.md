@@ -92,6 +92,13 @@ it reaches the network; photos of any size or shape yield Tiles of the same
 size. Predictions of overlapping Tiles are blended into one per Photo.
 _Avoid_: patch, crop, chip, window
 
+**Encoder**:
+The half of the network that reads a Tile and condenses it into features;
+the other half paints the Classes back at the Tile's size. Either the
+U-Net's own, learned from the Project's photos alone, or a pretrained one,
+learned from millions of everyday photos and fine-tuned on the Project's.
+_Avoid_: backbone
+
 **Normal map**:
 The dense cloud's surface normals drawn into a Photo: each pixel holds the
 normal of the point it sees, shown in false colour (red east, green north,

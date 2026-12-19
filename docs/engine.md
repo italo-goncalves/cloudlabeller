@@ -533,7 +533,7 @@ size the photos call for: the first power of two greater than a quarter of
 the longest photo side in any Survey (null while no size is known). Until
 the settings are first saved, `spec.tile_size` is that size. `spec` is `{tile_size,
 shrink, overlap, min_labelled, channels, blocks, dropout, filter_size,
-normals, loss, balance_classes}`: Tiles of `tile_size` photo pixels on a grid whose neighbours
+normals, loss, balance_classes, encoder}`: Tiles of `tile_size` photo pixels on a grid whose neighbours
 share `overlap` of a Tile, shrunk by `shrink` (1, 2, 4 or 8); training
 skips Tiles less than `min_labelled` labelled. `normals` (experimental,
 default false) gives the network the dense cloud's normals in each photo,
@@ -543,7 +543,13 @@ normals. `loss` is `cross_entropy`, `focal`, `dice` or `cross_entropy_dice`,
 each skipping unlabelled pixels; `balance_classes` (default true)
 weights its cross-entropy term by inverse Class frequency over the training
 Tiles (Dice is balanced already); a model saved before 0.4.1 has neither
-field and trained unbalanced.
+field and trained unbalanced. `encoder` is what reads each Tile: `unet`, the
+U-Net's own (`blocks` deep, the network size a multiple of `2**blocks`), or
+`efficientnetb0` (the default) or `mobilenetv2`, ImageNet networks that
+ignore `blocks`, need the network size to be a multiple of 32, refuse
+`normals`, and download their weights the first time a model trains; such a
+model trains the decoder alone first, then everything at a tenth of the
+learning rate. A model saved without the field used `unet`.
 
 ### `model.set_spec`
 `{spec}` → as `model.spec`.

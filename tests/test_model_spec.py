@@ -49,13 +49,24 @@ class TestSpec:
         assert spec.validate() is None
 
     @pytest.mark.parametrize("fields, words", [
-        ({"tile_size": 1000, "shrink": 2, "blocks": 4}, "multiple of 16"),
+        ({"tile_size": 1000, "shrink": 2, "blocks": 4, "encoder": "unet"}, "multiple of 16"),
+        ({"tile_size": 1008, "shrink": 2}, "multiple of 32"),
+        ({"normals": True}, "RGB only"),
+        ({"encoder": "vgg16"}, "encoder must be one of"),
         ({"tile_size": 1022, "shrink": 4}, "multiple of the shrink"),
         ({"shrink": 3}, "shrink factor"),
         ({"overlap": 0.5}, "overlap"),
     ])
     def test_settings_that_cannot_build_a_network_say_why(self, fields, words):
         assert words in ModelSpec(**fields).validate()
+
+    def test_new_models_use_efficientnetb0_and_old_ones_their_own_unet(self):
+        assert ModelSpec().encoder == "efficientnetb0" and ModelSpec().pretrained
+        old = ModelSpec.from_manifest({"tile_size": 1024, "shrink": 2, "blocks": 4})
+        assert old.encoder == "unet" and not old.pretrained
+        assert ModelSpec.from_manifest(ModelSpec().to_dict()).encoder == "efficientnetb0"
+        # The U-Net's depth doesn't bind a pretrained encoder: 512 px halves 5 times.
+        assert ModelSpec(tile_size=1024, shrink=2, blocks=8).validate() is None
 
     def test_a_029_spec_reads_back_with_tile_defaults(self):
         spec = ModelSpec.from_dict({"resolution_divisor": 10, "channels": 32})
@@ -249,7 +260,7 @@ class TestSpecBuildModelLink:
 
     def test_build_model_from_spec_forwards_spec_values(self):
         spec = ModelSpec(tile_size=1024, shrink=2, channels=32, blocks=5,
-                         dropout=0.25, filter_size=3)
+                         dropout=0.25, filter_size=3, encoder="unet")
         with mock.patch.dict(sys.modules, {"tensorflow": mock.MagicMock()}):
             sys.modules.pop("cloudlabeller.ml.unet", None)
             import cloudlabeller.ml.unet as unet
@@ -261,3 +272,24 @@ class TestSpecBuildModelLink:
         bm.assert_called_once_with(
             7, 512, 512, in_channels=3, loss=mock.ANY,
             channels=32, blocks=5, dropout_prob=0.25, filter_size=3)
+
+    @pytest.mark.parametrize("pretrained, weights", [(True, "imagenet"), (False, None)])
+    def test_a_pretrained_encoder_builds_on_ml_encoders(self, pretrained, weights):
+        spec = ModelSpec(tile_size=1024, shrink=4, channels=8, dropout=0.2, filter_size=3,
+                         encoder="mobilenetv2")
+        # Imported before sys.modules is patched, so it outlives the patch and
+        # unet's lazy import finds the module patched here (no TF at import).
+        from cloudlabeller.ml import encoders
+
+        with mock.patch.dict(sys.modules, {"tensorflow": mock.MagicMock()}):
+            sys.modules.pop("cloudlabeller.ml.unet", None)
+            from cloudlabeller.ml import unet
+
+            with mock.patch.object(encoders, "build_encoder_unet") as be, \
+                    mock.patch.object(unet, "compile_model") as cm:
+                unet.build_model_from_spec(spec, n_classes=7, pretrained=pretrained)
+            sys.modules.pop("cloudlabeller.ml.unet", None)
+
+        be.assert_called_once_with("mobilenetv2", 7, 256, channels=8, dropout=0.2,
+                                   filter_size=3, weights=weights)
+        cm.assert_called_once()

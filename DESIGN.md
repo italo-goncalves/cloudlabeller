@@ -242,12 +242,20 @@ carrier.
    `losses.py` — the losses `ModelSpec.loss` names (cross-entropy, focal,
    Dice, cross-entropy + Dice), all skipping unlabelled pixels, with
    inverse-frequency Class weights when `balance_classes`
-   (`docs/research/loss-functions.md`).
+   (`docs/research/loss-functions.md`). `encoders.py` — the alternative
+   to the U-Net's own encoder, `ModelSpec.encoder`: an ImageNet network
+   (EfficientNetB0 by default, or MobileNetV2) whose layers at strides 2–32
+   feed the user's `decoder_block`, unchanged; it raised held-out mean IoU
+   from 0.47 to 0.63 on Lomito (`docs/research/pretrained-encoders.md`).
+   Saved models keep only their weights, so a pretrained one is rebuilt
+   without downloading ImageNet's.
 6. `trainer.py` / `inference.py` — the training loop and predicting a photo
    Tile by Tile. Training is asked for in steps (batches), run as whole
    epochs rounded up; it keeps the weights of the epoch with the lowest
    validation loss and stops early after a patience of epochs without a
-   better one. Predictions go to each Survey's `predictions/` as `.npz`
+   better one; a new model on a pretrained encoder trains the decoder alone
+   first, then everything at a tenth of the learning rate
+   (`train_pretrained`). Predictions go to each Survey's `predictions/` as `.npz`
    (classes and Uncertainty at the photo's size over the shrink factor);
    by default each Tile's prediction is averaged with its mirror image's.
    The Tiles' overlap is a whole number of network pixels, so a photo is
@@ -325,6 +333,7 @@ import existing cameras+cloud (Metashape/COLMAP export) → label & transfer.
 | `ml/tile_dataset.py` | the `tf.data` training pipeline: augmentation and batches on the fly |
 | `ml/unet.py` | the user's U-Net (LOCKED) and `build_model` |
 | `ml/losses.py` | the training losses, all skipping unlabelled pixels |
+| `ml/encoders.py` | U-Nets on pretrained ImageNet encoders |
 | `ml/trainer.py` | the training loop |
 | `ml/inference.py` | predicting a photo Tile by Tile, predict-all |
 | `engine/` | the Engine: JSON-RPC methods, Job plans and results ([docs/engine.md](docs/engine.md)) |

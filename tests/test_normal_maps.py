@@ -132,7 +132,8 @@ def test_a_six_channel_dataset_and_model_train(tmp_path):
     from cloudlabeller.ml.dataset_builder import Sample, TrainingSet
     from cloudlabeller.ml.unet import build_model_from_spec
 
-    spec = ModelSpec(tile_size=32, shrink=1, blocks=1, channels=4, filter_size=3, normals=True)
+    spec = ModelSpec(tile_size=32, shrink=1, blocks=1, channels=4, filter_size=3, normals=True,
+                     encoder="unet")
     rng = np.random.default_rng(0)
     ts = TrainingSet([Sample(f"p{k}#0,0", rng.integers(0, 256, (32, 32, 6), dtype=np.uint8),
                              rng.integers(-1, 2, (32, 32)).astype(np.int16)) for k in range(4)])

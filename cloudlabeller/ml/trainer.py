@@ -180,3 +180,69 @@ def train(
         "stopped_early": kept["stopped_early"],
     }
     return model, metrics, outcome
+
+
+#: Learning rates of the two phases of a pretrained encoder's training.
+FROZEN_LR = 1e-4
+FINE_TUNE_LR = 1e-5
+
+
+def train_pretrained(
+    model,
+    loss,
+    train_set: TrainingSet,
+    val_set: TrainingSet | None = None,
+    *,
+    frozen_epochs: int = 20,
+    frozen_patience: int = 5,
+    fine_tune_lr: float = FINE_TUNE_LR,
+    steps: int | None = None,
+    epochs: int | None = None,
+    patience: int = 0,
+    progress: ProgressFn = lambda f, m: None,
+    should_stop: StopFn = lambda: False,
+    **kwargs,
+) -> tuple[object, dict, dict]:
+    """:func:`train` for a U-Net on a pretrained encoder (``ml.encoders``),
+    in two phases, as ``docs/research/pretrained-encoders.md`` tested it:
+
+    1. the decoder alone, the encoder frozen, at :data:`FROZEN_LR` for at
+       most ``frozen_epochs`` (fewer if ``epochs`` is fewer), stopping after
+       ``frozen_patience`` epochs without a better loss: random decoder
+       weights would otherwise send large gradients into the ImageNet ones;
+    2. everything at ``fine_tune_lr``, for ``steps`` / ``epochs`` /
+       ``patience`` as :func:`train` takes them.
+
+    The weights kept are the best epoch of either phase; the history and
+    outcome run over both, ``best_epoch`` counting from phase 1's first."""
+    from cloudlabeller.ml.encoders import set_encoder_trainable
+    from cloudlabeller.ml.unet import compile_model
+
+    first = min(frozen_epochs, epochs) if epochs else frozen_epochs
+    set_encoder_trainable(model, False)
+    compile_model(model, loss, learning_rate=FROZEN_LR)
+    model, h1, o1 = train(
+        model, train_set, val_set, epochs=first,
+        patience=min(frozen_patience, patience) if patience else frozen_patience,
+        progress=lambda f, m="": progress(0.3 * f, f"[decoder only] {m}"),
+        should_stop=should_stop, **kwargs)
+    if should_stop():
+        return model, h1, o1
+    frozen = (h1[o1["monitor"]][o1["best_epoch"]], model.get_weights())
+    set_encoder_trainable(model, True)
+    compile_model(model, loss, learning_rate=fine_tune_lr)
+    model, h2, o2 = train(
+        model, train_set, val_set, steps=steps, epochs=epochs, patience=patience,
+        progress=lambda f, m="": progress(0.3 + 0.7 * f, f"[fine-tuning] {m}"),
+        should_stop=should_stop, **kwargs)
+    history = {k: h1[k] + h2.get(k, []) for k in h1}
+    n1 = len(h1[o1["monitor"]])
+    if h2[o2["monitor"]][o2["best_epoch"]] < frozen[0]:
+        best = n1 + o2["best_epoch"]
+    else:
+        best = o1["best_epoch"]
+        model.set_weights(frozen[1])
+    outcome = {**o2, "epochs": o1["epochs"] + o2["epochs"],
+               "epochs_run": n1 + o2["epochs_run"], "best_epoch": best,
+               "frozen_epochs": n1}
+    return model, history, outcome
