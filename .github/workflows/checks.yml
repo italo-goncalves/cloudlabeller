@@ -1,0 +1,77 @@
+# The repo's own checks (docs/desktop.md § Checks), on pull requests and main.
+#
+# A pull request into dev runs the quick ones: Biome, tsc, vitest and the
+# node tests, and pytest. One into main, and every push to main, also runs
+# the page's build and cargo test, so one full run covers everything batched
+# in dev since the last release. A change to documentation only runs nothing
+# but the filter, which still reports success (no paths-ignore: a skipped
+# workflow never reports, and a required check would wait forever).
+# The TensorFlow tests stay off (they are opt-in: CLOUDLABELLER_TF_TESTS).
+
+name: checks
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: checks-${{ github.head_ref || github.ref }}
+  # A new commit on a pull request makes its running check moot; every
+  # commit on main keeps its own result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: windows-latest
+    env:
+      FULL: ${{ github.event_name == 'push' || github.base_ref == 'main' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Anything but documentation changed?
+        id: changed
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+        run: |
+          files=$(git diff --name-only "$BASE"...HEAD 2>/dev/null || git ls-files)
+          code=$(echo "$files" | grep -Ev '^(docs/|LICENSE|CITATION\.cff$)|\.md$' | grep . || true)
+          echo "code=$([ -n "$code" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "Changed outside the docs:"; echo "${code:-  (nothing: skipping the checks)}"
+      - if: steps.changed.outputs.code == 'true'
+        uses: pnpm/action-setup@v4
+      - if: steps.changed.outputs.code == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.changed.outputs.code == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - if: steps.changed.outputs.code == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.changed.outputs.code == 'true'
+        run: pnpm lint && pnpm typecheck && pnpm test
+      # The Environment's locked versions (uv.lock), plus pytest.
+      - if: steps.changed.outputs.code == 'true'
+        run: uv sync --frozen --extra dev
+      - if: steps.changed.outputs.code == 'true'
+        run: uv run --frozen python -m pytest tests/ -q
+      - if: steps.changed.outputs.code == 'true' && env.FULL == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: steps.changed.outputs.code == 'true' && env.FULL == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - if: steps.changed.outputs.code == 'true' && env.FULL == 'true'
+        run: pnpm test:core

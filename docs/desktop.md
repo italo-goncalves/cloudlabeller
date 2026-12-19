@@ -54,6 +54,16 @@ CLOUDLABELLER_DEV_PYTHON='C:\Python_envs\cloudlabeller\python.exe' pnpm desktop
 That Python is used as it is, with this checkout on `PYTHONPATH`. It runs
 natively, so Jobs aren't staged into a Workspace.
 
+## Checks
+
+`.github/workflows/checks.yml` runs on pull requests and on `main`. A pull
+request into `dev` gets the quick checks: `pnpm lint`, `typecheck` and
+`test`, and pytest in the Environment's locked versions (`uv.lock`, Python
+3.12). One into `main`, and a push to `main`, also run `pnpm test:core`
+(the page's build and `cargo test`). A change to documentation alone skips
+them. The TensorFlow tests stay opt-in (`CLOUDLABELLER_TF_TESTS=1`), so run
+them locally before a change to `ml/` goes in.
+
 ## Releasing
 
 1. Once only: `pnpm --filter @cloudlabeller/desktop tauri signer generate -w ~/.tauri/cloudlabeller.key`.
