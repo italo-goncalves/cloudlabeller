@@ -126,12 +126,16 @@ def load_model(ml_dir: str | Path, name: str):
     Returns (model, manifest)."""
     d = model_dir(ml_dir, name)
     manifest = json.loads((d / MANIFEST).read_text(encoding="utf-8"))
-    from cloudlabeller.ml.unet import build_model   # lazy: imports TensorFlow
+    # lazy: imports TensorFlow
+    from cloudlabeller.ml.unet import build_model, build_model_from_spec
 
     spec = ModelSpec.from_manifest(manifest.get("spec"))
     width, height = manifest["input_size"]
-    model = build_model(manifest["n_classes"], width, height,
-                        in_channels=manifest.get("in_channels", 3),
-                        **spec.unet_kwargs())
+    if spec.pretrained:                 # the saved weights replace ImageNet's
+        model = build_model_from_spec(spec, manifest["n_classes"], pretrained=False)
+    else:
+        model = build_model(manifest["n_classes"], width, height,
+                            in_channels=manifest.get("in_channels", 3),
+                            **spec.unet_kwargs())
     model.load_weights(d / WEIGHTS)
     return model, manifest

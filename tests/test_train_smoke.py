@@ -44,7 +44,7 @@ def test_train_save_load_predict(tmp_path):
 
     rng = np.random.default_rng(0)
     spec = ModelSpec(tile_size=64, shrink=2, overlap=0.25, min_labelled=0.0,
-                     channels=4, blocks=2, filter_size=3)
+                     channels=4, blocks=2, filter_size=3, encoder="unet")
     n = spec.net_size                           # 32
     assert spec.validate() is None
 
@@ -115,7 +115,7 @@ def test_train_and_predict_cli_subprocess(tmp_path):
     proj.schema.add(name="rock")
     proj.schema.add(name="soil")
     spec = ModelSpec(tile_size=64, shrink=2, overlap=0.25, min_labelled=0.0,
-                     channels=4, blocks=2, filter_size=3)
+                     channels=4, blocks=2, filter_size=3, encoder="unet")
     proj.set_model_spec(spec)
     rng = np.random.default_rng(0)
     for name in ("a.jpg", "b.jpg", "c.jpg"):
@@ -152,7 +152,7 @@ def test_train_and_predict_cli_subprocess(tmp_path):
     # comes from the manifest, so this must work even with different current
     # Model Settings.
     proj.set_model_spec(ModelSpec(tile_size=128, shrink=4, channels=8, blocks=1,
-                                  filter_size=3))
+                                  filter_size=3, encoder="unet"))
     proj.save_manifest()
     out = run("cloudlabeller.ml.train_cli", "--name", "cli smoke",
               "--epochs", "1", "--batch-size", "1", "--augment-rolls", "0",

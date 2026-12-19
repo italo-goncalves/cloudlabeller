@@ -35,6 +35,7 @@ export function ModelSpecDialog() {
     setRefused(null);
   };
   const net = spec ? networkSize(spec) : null;
+  const pretrained = spec ? api.isPretrained(spec) : false;
   const problem = net?.problem ?? refused;
   const save = async () => {
     if (!spec) return;
@@ -129,6 +130,30 @@ export function ModelSpecDialog() {
               />
             )}
           </Field>
+          <Field
+            label="Encoder"
+            inline
+            hint={
+              pretrained
+                ? "Already knows edges and textures from 1.3 million everyday photos (ImageNet), and is fine-tuned on yours. It downloads once, the first time a model trains."
+                : "Learns everything from your labelled photos alone."
+            }
+          >
+            {(id) => (
+              <select
+                id={id}
+                className="h-control rounded-md border border-border bg-surface-0 px-2"
+                value={spec.encoder ?? "efficientnetb0"}
+                onChange={(e) => set({ encoder: e.target.value as api.Encoder })}
+              >
+                {ENCODERS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            )}
+          </Field>
           <Field label="Channels in the first layer" inline>
             {(id) => (
               <NumberInput
@@ -140,17 +165,19 @@ export function ModelSpecDialog() {
               />
             )}
           </Field>
-          <Field label="Blocks (depth)" inline>
-            {(id) => (
-              <NumberInput
-                id={id}
-                min={1}
-                max={8}
-                value={spec.blocks}
-                onChange={(v) => set({ blocks: v })}
-              />
-            )}
-          </Field>
+          {!pretrained && (
+            <Field label="Blocks (depth)" inline>
+              {(id) => (
+                <NumberInput
+                  id={id}
+                  min={1}
+                  max={8}
+                  value={spec.blocks}
+                  onChange={(v) => set({ blocks: v })}
+                />
+              )}
+            </Field>
+          )}
           <Field label="Dropout" inline>
             {(id) => (
               <NumberInput
@@ -202,9 +229,15 @@ export function ModelSpecDialog() {
           >
             Balance the Classes (weight rare ones up in the cross-entropy)
           </Check>
-          <Check checked={Boolean(spec.normals)} onChange={(normals) => set({ normals })}>
+          <Check
+            checked={Boolean(spec.normals)}
+            // Still clickable while on, so a pretrained encoder's refusal can be fixed here.
+            disabled={pretrained && !spec.normals}
+            onChange={(normals) => set({ normals })}
+          >
             Also learn from the cloud's normals{" "}
             <span className="rounded bg-surface-2 px-1 text-fg-muted">experimental</span>
+            {pretrained && <span className="text-fg-muted"> (U-Net encoder only)</span>}
           </Check>
           {spec.normals && (
             <p className="mb-2 text-fg-muted">
@@ -227,6 +260,12 @@ export function ModelSpecDialog() {
     </Dialog>
   );
 }
+
+const ENCODERS: [api.Encoder, string][] = [
+  ["efficientnetb0", "EfficientNetB0, pretrained"],
+  ["mobilenetv2", "MobileNetV2, pretrained (lighter)"],
+  ["unet", "The U-Net's own"],
+];
 
 const LOSSES: [NonNullable<api.ModelSpec["loss"]>, string][] = [
   ["cross_entropy", "Cross-entropy"],

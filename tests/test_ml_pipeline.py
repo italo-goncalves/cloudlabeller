@@ -168,7 +168,7 @@ class TestModelStore:
         assert model_store.list_models(tmp_path) == []
 
     def test_load_rebuilds_from_manifest(self, tmp_path):
-        spec = ModelSpec(channels=8, blocks=2, dropout=0.2, filter_size=3)
+        spec = ModelSpec(channels=8, blocks=2, dropout=0.2, filter_size=3, encoder="unet")
         model_store.save_model(
             self._fake_model(), tmp_path, "m", spec=spec, n_classes=3,
             input_size=(96, 64))
@@ -181,6 +181,18 @@ class TestModelStore:
             channels=8, blocks=2, dropout_prob=0.2, filter_size=3)
         fake_unet.build_model.return_value.load_weights.assert_called_once()
         assert manifest["name"] == "m"
+
+    def test_a_pretrained_model_loads_without_downloading_imagenet(self, tmp_path):
+        spec = ModelSpec(tile_size=512, shrink=2, encoder="mobilenetv2")
+        model_store.save_model(
+            self._fake_model(), tmp_path, "m", spec=spec, n_classes=3,
+            input_size=(256, 256))
+        fake_unet = mock.MagicMock()
+        with mock.patch.dict(sys.modules, {"cloudlabeller.ml.unet": fake_unet}):
+            model_store.load_model(tmp_path, "m")
+        fake_unet.build_model_from_spec.assert_called_once_with(
+            ModelSpec.from_manifest(spec.to_dict()), 3, pretrained=False)
+        fake_unet.build_model_from_spec.return_value.load_weights.assert_called_once()
 
 
 class TestMlStatus:

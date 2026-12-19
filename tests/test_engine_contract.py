@@ -1164,7 +1164,8 @@ def test_a_model_on_normals_needs_a_dense_cloud(pipe, tmp_path):
     _settle(pipe)
     root = make_project(tmp_path / "p.clproj")
     pipe.call("project.open", {"root": str(root)})
-    spec = ModelSpec(tile_size=32, shrink=2, blocks=1, normals=True).to_dict()
+    spec = ModelSpec(tile_size=32, shrink=2, blocks=1, normals=True,
+                     encoder="unet").to_dict()
     pipe.call("model.set_spec", {"spec": spec})
     assert pipe.call("model.spec")["spec"]["normals"] is True
     with pytest.raises(RpcError) as err:

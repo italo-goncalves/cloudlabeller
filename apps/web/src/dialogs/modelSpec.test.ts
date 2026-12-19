@@ -15,6 +15,7 @@ const spec = (p: Partial<ModelSpec>): ModelSpec => ({
   dropout: 0.3,
   filter_size: 3,
   normals: false,
+  encoder: "unet",
   ...p,
 });
 
@@ -27,6 +28,18 @@ describe("networkSize", () => {
     const r = networkSize(spec({ tile_size: 1000, shrink: 2 }));
     expect(r.size).toBe(500);
     expect(r.problem).toContain("multiple of 16");
+  });
+  it("needs a multiple of 32 for a pretrained encoder, whatever the blocks", () => {
+    const pretrained = { encoder: "efficientnetb0" as const, blocks: 8 };
+    expect(networkSize(spec(pretrained)).problem).toBeNull();
+    expect(networkSize(spec({ ...pretrained, tile_size: 1008 })).problem).toContain(
+      "multiple of 32",
+    );
+    expect(networkSize(spec({ ...pretrained, normals: true })).problem).toContain("RGB only");
+  });
+  it("takes a spec without an encoder for EfficientNetB0, as the Engine does", () => {
+    const { encoder: _, ...noEncoder } = spec({ tile_size: 1008 });
+    expect(networkSize(noEncoder).problem).toContain("multiple of 32");
   });
   it("refuses a Tile the shrink factor doesn't divide", () => {
     expect(networkSize(spec({ tile_size: 1001 })).problem).toContain("multiple of the shrink");

@@ -39,7 +39,8 @@ them (ADR-0006): a cloud-made photo's pixels projected from predicted
 points are left out, and validation holds out hand-drawn photos only.
 Trains for ``--steps`` batches (as many epochs as that takes, rounded up),
 stops early after ``--patience`` epochs without a better validation loss,
-and saves the best epoch's weights. Emits ``PROGRESS <frac> <msg>`` lines;
+and saves the best epoch's weights; a new model on a pretrained encoder
+trains in two phases (``trainer.train_pretrained``). Emits ``PROGRESS <frac> <msg>`` lines;
 graceful cancel: the parent creates ``--stop-file`` and the trainer halts
 after the current epoch, still saving the model (its best epoch). Prints
 ``RESULT <json>`` on success.
@@ -51,6 +52,7 @@ import argparse
 import json
 import logging
 import sys
+from functools import partial
 from pathlib import Path
 
 from cloudlabeller.logging_setup import setup_logging
@@ -271,15 +273,30 @@ def main(argv: list[str]) -> int:
     if args.resume:
         progress(0.01 + CUTTING, f"Loading model '{args.name}' to continue training…")
         model, _ = model_store.load_model(proj.ml_dir, args.name)
-        compile_model(model, loss_from_spec(spec, weights))
+        # A pretrained encoder continues as its second phase did: all of it, slowly.
+        compile_model(model, loss_from_spec(spec, weights),
+                      learning_rate=trainer.FINE_TUNE_LR if spec.pretrained else 1e-4)
+    elif spec.pretrained:
+        progress(0.01 + CUTTING, f"Building U-Net on the pretrained {spec.encoder} "
+                       f"encoder ({n_classes} classes)…")
+        try:
+            model = build_model_from_spec(spec, n_classes, class_weights=weights)
+        except Exception as exc:  # noqa: BLE001  Keras' download raises a bare Exception
+            log.error("couldn't get the %s encoder's ImageNet weights (%s): connect to the "
+                      "internet once to download them, or choose the U-Net encoder in "
+                      "Model settings", spec.encoder, exc)
+            return 2
     else:
         progress(0.01 + CUTTING, f"Building U-Net ({spec.channels} ch × {spec.blocks} "
                        f"blocks, {n_classes} classes)…")
         model = build_model_from_spec(spec, n_classes, in_channels=spec.in_channels,
                                       class_weights=weights)
 
-    model, metrics, outcome = trainer.train(
-        model, train_set, val_set,
+    fit = trainer.train
+    if spec.pretrained and not args.resume:
+        fit = partial(trainer.train_pretrained, loss=loss_from_spec(spec, weights))
+    model, metrics, outcome = fit(
+        model, train_set=train_set, val_set=val_set,
         steps=None if args.epochs else args.steps, epochs=args.epochs,
         batch_size=args.batch_size, augment_rolls=args.augment_rolls,
         warp_tiles=args.warp, patience=args.patience,
